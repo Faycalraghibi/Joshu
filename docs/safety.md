@@ -14,6 +14,46 @@ Every command is analyzed for:
 - **Dangerous Patterns**: Recursive deletion, wildcards in rm
 - **Platform-Specific Risks**: Windows vs Unix differences
 
+### What the check looks at
+
+The check finds the program each part of a command runs: the parts between
+`;`, `&&`, `||`, `|`, `&` and newlines, the commands inside `$(...)` and
+backticks, and a command given to another shell (`bash -c`, `sh -c`,
+`cmd /c`, `powershell -Command`). Leading `FOO=1`, `sudo`, `env`, `nohup`,
+`command` and `xargs` are skipped, and a program is named without its folder
+or `.exe` (`/bin/rm` and `C:\tools\rm.exe` are `rm`).
+
+It flags:
+
+- deleting and other destructive programs, on every platform (Windows also
+  runs Git Bash, and PowerShell has `rm` and `del`): `rm`, `rmdir`, `rd`,
+  `del`, `erase`, `unlink`, `Remove-Item` / `ri`, `shred`, `dd`, `mkfs`,
+  `format`, `diskpart`, `shutdown`, `taskkill`, ...
+- git commands that lose work: `git clean -f`, `git reset --hard`,
+  `git push --force`, `git checkout -- <path>`, `git restore`,
+  `git branch -D`, `git stash drop` / `clear`
+- `find -delete` and `find -exec rm`
+- inline code that deletes files (`python -c "shutil.rmtree(...)"`,
+  `node -e "fs.rmSync(...)"`)
+- downloaded code run by a shell (`curl ... | sh`, `iwr ... | iex`)
+
+A flagged command asks in every mode, bypass included, and "always allow"
+can't be chosen for it. A word that only mentions a program doesn't count:
+`echo rm`, `grep -r rm` and `ruff format` are not flagged.
+
+### Approvals and rules
+
+- "Always allow" on a shell command covers the program and its subcommand
+  (`git status`, `npm test`); for interpreters and shells (`python`, `node`,
+  `bash`, `powershell`, `npx`, ...) it covers only that exact command, so
+  approving `python foo.py` doesn't approve `python -c ...`.
+- A chained command (`npm test && npm run lint`) is allowed by rules only
+  when every part is; a deny rule matching any part blocks it.
+- Read-only commands (`ls`, `cat`, `git status`, `rg`, ...) run without
+  asking only in the project and with paths inside it.
+- Edits inside `.git` (hooks, config) always ask: git runs commands from
+  there.
+
 ## Danger Levels
 
 Safety reports include a danger level:

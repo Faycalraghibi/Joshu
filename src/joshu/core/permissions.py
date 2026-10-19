@@ -161,10 +161,39 @@ class PermissionRules:
         return rules
 
     def denies(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        return next((r for r in self.deny if r.matches(tool_name, arguments)), None)
+        """The first deny rule matching the call, or any part of a chained shell command."""
+        for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
+            rule = next((r for r in self.deny if r.matches(tool_name, args)), None)
+            if rule is not None:
+                return rule
+        return None
 
     def allows(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        return next((r for r in self.allow if r.matches(tool_name, arguments)), None)
+        """
+        The allow rule covering the call. A chained shell command ("npm test &&
+        curl ...") is covered only when every part is, so a rule like
+        run_shell_command(npm test*) can't approve what is chained after it.
+        """
+        parts = _command_part_arguments(tool_name, arguments)
+        if len(parts) <= 1:
+            return next((r for r in self.allow if r.matches(tool_name, arguments)), None)
+        found = None
+        for args in parts:
+            rule = next((r for r in self.allow if r.matches(tool_name, args)), None)
+            if rule is None:
+                return None
+            found = found or rule
+        return found
+
+
+def _command_part_arguments(tool_name: str, arguments: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """For a shell call, the arguments of each part of its command run separately."""
+    if tool_name != SHELL_TOOL:
+        return []
+    from joshu.core.safety import command_parts
+
+    parts = command_parts(str(arguments.get("command", "")))
+    return [{**arguments, "command": part} for part in parts]
 
 
 def bypass_allowed() -> bool:
@@ -258,6 +287,10 @@ class PermissionManager:
                 "Describe the change in your plan instead.",
             )
 
+        # Git runs hooks and config commands from .git: writing there is running code
+        if tool_name in EDIT_TOOLS and _inside_git_dir(str(arguments.get("path", ""))):
+            warning = "the edit is inside .git, where hooks and config can make git run commands"
+
         # Unsafe shell commands always need an explicit yes, whatever the mode
         if warning is not None:
             return self._ask(tool_name, arguments, warning, allow_always=False)
@@ -268,7 +301,7 @@ class PermissionManager:
         if tool_name == SHELL_TOOL and self.sandboxed_shell:
             return PermissionDecision(True)
 
-        if tool_name == SHELL_TOOL and is_read_only_command(str(arguments.get("command", ""))):
+        if tool_name == SHELL_TOOL and _read_only_in_project(arguments):
             return PermissionDecision(True)
 
         if (
@@ -371,9 +404,62 @@ def command_key(command: str) -> str:
     tokens = command.split()
     if not tokens:
         return ""
+    # An interpreter runs whatever it is given: approving "python foo.py"
+    # must not approve "python -c ..."
+    if _program(tokens[0]) in _INTERPRETERS:
+        return " ".join(tokens)
     if len(tokens) > 1 and not tokens[1].startswith("-") and not _looks_like_path(tokens[1]):
         return f"{tokens[0]} {tokens[1]}"
     return tokens[0]
+
+
+_INTERPRETERS = {
+    "python",
+    "python3",
+    "py",
+    "node",
+    "deno",
+    "bun",
+    "perl",
+    "ruby",
+    "php",
+    "bash",
+    "sh",
+    "zsh",
+    "dash",
+    "fish",
+    "cmd",
+    "powershell",
+    "pwsh",
+    "npx",
+    "uvx",
+    "pipx",
+}
+
+
+def _program(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _inside_git_dir(path: str) -> bool:
+    return ".git" in re.split(r"[/\\]", path)
+
+
+def _read_only_in_project(arguments: Dict[str, Any]) -> bool:
+    """A read-only command whose directory and paths stay inside the project."""
+    from joshu.tools.filesystem_tools import get_workspace_root
+
+    root = get_workspace_root().resolve()
+    cwd = root
+    if arguments.get("working_directory"):
+        try:
+            cwd = (root / str(arguments["working_directory"])).expanduser().resolve()
+        except (OSError, ValueError):
+            return False
+        if cwd != root and root not in cwd.parents:
+            return False
+    return is_read_only_command(str(arguments.get("command", "")), cwd, project=root)
 
 
 def _looks_like_path(token: str) -> bool:
@@ -411,10 +497,12 @@ READ_ONLY_SUBCOMMANDS = {
 _GIT_BRANCH_LIST_OPTIONS = {"-a", "-r", "-v", "-vv", "--all", "--list", "--show-current"}
 
 
-def is_read_only_command(command: str, root: Optional[Path] = None) -> bool:
+def is_read_only_command(
+    command: str, root: Optional[Path] = None, project: Optional[Path] = None
+) -> bool:
     """
     True for a single read-only command (`dir src`, `git diff`, `rg TODO`)
-    whose path arguments stay inside `root` (the working directory).
+    run in `root` whose path arguments stay inside `project` (default: `root`).
     """
     if any(sep in command for sep in (";", "&", "|", "`", "$(", ">", "<", "\n", "%")):
         return False
@@ -439,6 +527,7 @@ def is_read_only_command(command: str, root: Optional[Path] = None) -> bool:
     elif program not in READ_ONLY_COMMANDS:
         return False
     base = (root or Path.cwd()).resolve()
+    inside = (project or base).resolve()
     for token in tokens[1:]:
         if token.startswith("-") or (token.startswith("/") and os.name == "nt" and len(token) <= 3):
             continue  # an option (or a Windows switch like /s)
@@ -448,7 +537,7 @@ def is_read_only_command(command: str, root: Optional[Path] = None) -> bool:
             target = (base / token.strip("\"'")).expanduser().resolve()
         except (OSError, ValueError):
             return False
-        if target != base and base not in target.parents:
+        if target != inside and inside not in target.parents:
             return False
     return True
 
