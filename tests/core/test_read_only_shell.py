@@ -71,7 +71,7 @@ def test_read_only_command_runs_without_asking(tmp_path, monkeypatch):
         ('dir "C:\\Users\\me\\grill-me" /s /b', "dir"),
         ("type README.md", "type"),
         ("pytest tests/test_x.py", "pytest"),
-        ("python -m pytest", "python"),
+        ("python -m pytest", "python -m pytest"),
     ],
 )
 def test_always_allow_key_skips_paths(command, key):
