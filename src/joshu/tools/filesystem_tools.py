@@ -708,23 +708,39 @@ def search_file_content_tool(
         if not resolved.exists():
             return {"success": False, "error": f"Path not found: {path}"}
 
-        # Try git grep first (faster)
+        # The workspace or the added directory the path is in; results are
+        # relative to it.
+        root = max(
+            (r for r in workspace_dirs() if resolved == r or r in resolved.parents),
+            key=lambda r: len(r.parts),
+        )
+
+        # Try git grep first (faster). It runs from that root so the paths it
+        # prints match the fallback's; the pattern goes after -e and the paths
+        # after --, so neither can be read as an option.
         try:
-            cmd = ["git", "grep", "-n", "--no-color"]
+            scope = resolved.relative_to(root).as_posix()
+            if resolved.is_dir() and file_pattern:
+                pathspec = file_pattern if scope == "." else f"{scope}/{file_pattern}"
+            else:
+                pathspec = scope
+            cmd = ["git", "grep", "-n", "--no-color", "--untracked", "-P"]
             if not case_sensitive:
                 cmd.append("-i")
-            if file_pattern:
-                cmd.extend(["--", file_pattern])
-            cmd.append(pattern)
+            cmd.extend(["-e", pattern, "--", pathspec])
 
             result = subprocess.run(
                 cmd,
                 capture_output=True,
                 text=True,
-                cwd=resolved if resolved.is_dir() else resolved.parent,
+                encoding="utf-8",
+                errors="replace",
+                cwd=root,
             )
 
-            if result.returncode == 0:
+            # 0: matches, 1: no match. Anything else (not a repository, no
+            # PCRE support, a path outside the repository) uses the fallback.
+            if result.returncode in (0, 1):
                 matches = []
                 for line in result.stdout.splitlines():
                     if len(matches) >= max_results:
@@ -771,7 +787,7 @@ def search_file_content_tool(
                     if regex.search(line):
                         matches.append(
                             {
-                                "file": str(file_path.relative_to(get_workspace_root())),
+                                "file": file_path.relative_to(root).as_posix(),
                                 "line_number": i,
                                 "content": line.strip()[:200],  # Truncate long lines
                             }
