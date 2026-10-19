@@ -79,6 +79,7 @@ All notable changes to the Joshu project will be documented in this file.
 - Vim mode uses prompt_toolkit's vi editing (full motions, operators, undo) instead of a handful of custom keys.
 
 ### Fixed
+- `search_file_content` passed its pattern and `file_pattern` to `git grep` in the wrong places: a pattern starting with `-` was read as an option, and with `file_pattern` set the glob became the pattern. Untracked files were invisible to it, and "no match" fell back to a scan that included gitignored files; `path` set to a file searched its whole folder; results used `\` on Windows. The pattern now goes after `-e` and paths after `--`, untracked files are searched, Python regex syntax (`\d`) works through `-P`, and paths are relative to the workspace (or the `/add-dir` directory searched).
 - With `fallback_providers` configured, a call with thinking off (the `thinking: auto` setting after reads) failed: the fallback client didn't accept the `thinking` argument.
 - A reply that stops mid-way (an open code block, an unclosed bracket on its last line, or ending in `:` / `,`) is sent back to the model to continue instead of ending the request. On the hard benchmark a stream ended at "... B.end (1.1" with finish_reason "stop", and booking-overlap ended after 3 calls with nothing fixed.
 - Read-only sub-agents were offered every tool, including the shell and edit tools that plan mode denies; calling them three times ended the sub-agent with no answer. They are now offered only the tools they may use.
