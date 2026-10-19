@@ -8,41 +8,6 @@ from typing import Dict, List
 
 from joshu.tools.system_info import get_system_info
 
-# Expanded list of destructive commands and patterns for different OS
-UNIX_DESTRUCTIVE_TOKENS = {
-    "rm",
-    "rmdir",
-    "erase",
-    ":(){:|:&};:",
-    "mkfs",
-    "dd",
-    "shutdown",
-    "reboot",
-    "halt",
-    "poweroff",
-    "format",
-    "wipe",
-    "shred",
-}
-
-WINDOWS_DESTRUCTIVE_TOKENS = {
-    "del",
-    "erase",
-    "rmdir",
-    "deltree",
-    "format",
-    "diskpart",
-    "cipher",
-    "takeown",
-    "icacls",
-    "shutdown",
-    "restart",
-    "taskkill",
-}
-
-# Common destructive tokens that exist on both platforms
-COMMON_DESTRUCTIVE_TOKENS = {"mkfs", "dd", "wipe", "shred", "sdelete"}
-
 # Patterns for dangerous operations (Unix/Linux/macOS)
 UNIX_DANGEROUS_PATTERNS: List[Dict[str, str]] = [
     {
@@ -117,6 +82,188 @@ WINDOWS_DANGEROUS_PATTERNS: List[Dict[str, str]] = [
 ]
 
 
+# ---------------------------------------------------------------- program parsing
+#
+# A command is checked by the programs it runs, found in every part of it: the
+# parts between ; && || | & and newlines, inside $(...) and backticks, and the
+# command given to another shell (bash -c, cmd /c, powershell -Command). A
+# program is named without its directory or .exe, so /bin/rm and rm.exe are rm.
+
+# Splits a command into the parts that run separately (quotes are not
+# considered, so a separator inside quotes only makes the check stricter)
+_SEPARATORS = re.compile(r"\|\||&&|;|\||&|\n|\$\(|\)|`")
+# Words that run the next word as the program
+_WRAPPERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "xargs"}
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
+_POWERSHELLS = {"powershell", "pwsh"}
+_INTERPRETERS = {"python", "python3", "py", "node", "perl", "ruby", "deno", "bun"}
+_DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"}
+# Deletes and other destructive programs on any platform: Windows also runs
+# Git Bash, and PowerShell has rm and del as aliases
+DESTRUCTIVE_PROGRAMS = {
+    "rm",
+    "rmdir",
+    "rd",
+    "del",
+    "erase",
+    "deltree",
+    "unlink",
+    "remove-item",
+    "ri",
+    "shred",
+    "wipe",
+    "sdelete",
+    "dd",
+    "mkfs",
+    "format",
+    "diskpart",
+    "cipher",
+    "takeown",
+    "icacls",
+    "shutdown",
+    "reboot",
+    "halt",
+    "poweroff",
+    "restart",
+    "taskkill",
+    ":(){:|:&};:",
+}
+# Inline code (python -c, node -e) that deletes files
+_CODE_DELETES = re.compile(
+    r"rmtree|os\.remove|os\.unlink|os\.rmdir|\.unlink\(|rmSync|rmdirSync|unlinkSync"
+    r"|fs\.rm\b|File\.delete|FileUtils\.rm"
+)
+
+
+def command_parts(command: str) -> List[str]:
+    """The parts of a command that run separately ("a && b | c" -> a, b, c)."""
+    return [part.strip() for part in _SEPARATORS.split(command) if part.strip()]
+
+
+def _words(part: str) -> List[str]:
+    # Backslashes in Windows paths would be read as escapes; keep escaped quotes
+    text = re.sub(r"\\(?![\"'\\])", "/", part)
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _program_name(word: str) -> str:
+    name = re.split(r"[/\\]", word)[-1].lower()
+    for suffix in (".exe", ".cmd", ".bat", ".com"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return name
+
+
+def command_programs(command: str, depth: int = 0) -> List[tuple]:
+    """(program, arguments) for every program the command runs, nested shells included."""
+    found: List[tuple] = []
+    for part in _SEPARATORS.split(command):
+        words = _words(part)
+        while words:
+            first = _program_name(words[0])
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+                words = words[1:]  # FOO=1 cmd
+            elif first in _WRAPPERS:
+                words = words[1:]
+                while words and (words[0].startswith("-") or "=" in words[0]):
+                    words = words[1:]  # sudo -u x, env FOO=1, xargs -0
+            else:
+                break
+        if not words:
+            continue
+        program, args = _program_name(words[0]), words[1:]
+        found.append((program, args))
+        if depth >= 3:
+            continue
+        inner = None
+        if program in _SHELLS and "-c" in args:
+            rest = args[args.index("-c") + 1 :]
+            inner = rest[0] if rest else None
+        elif program == "cmd":
+            flags = [i for i, a in enumerate(args) if a.lower() in ("/c", "/k")]
+            if flags:
+                inner = " ".join(args[flags[0] + 1 :])
+        elif program in _POWERSHELLS:
+            flags = [i for i, a in enumerate(args) if a.lower() in ("-command", "-c")]
+            if flags:
+                inner = " ".join(args[flags[0] + 1 :])
+        if inner:
+            found.extend(command_programs(inner, depth + 1))
+    return found
+
+
+def _git_reason(args: List[str]) -> str | None:
+    # Skip git's own options (-C dir, -c key=value) to find the subcommand
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in ("-C", "-c") else 1
+    if i >= len(args):
+        return None
+    sub, rest = args[i], args[i + 1 :]
+    if sub == "clean" and any(a == "--force" or re.match(r"^-[a-zA-Z]*f", a) for a in rest):
+        return "git clean -f deletes untracked files"
+    if sub == "reset" and "--hard" in rest:
+        return "git reset --hard discards uncommitted changes"
+    if sub == "push" and any(
+        a in ("-f", "--force", "--force-with-lease") or a.startswith("+") for a in rest
+    ):
+        return "git push --force overwrites the remote branch"
+    if sub == "checkout" and ("--" in rest or "." in rest):
+        return "git checkout -- discards uncommitted changes"
+    if sub == "restore" and "--staged" not in rest:
+        return "git restore discards uncommitted changes"
+    if sub == "branch" and "-D" in rest:
+        return "git branch -D deletes a branch"
+    if sub == "stash" and rest[:1] in (["drop"], ["clear"]):
+        return "git stash drop/clear deletes stashed changes"
+    return None
+
+
+def destructive_reasons(command: str) -> List[str]:
+    """Why the command can destroy data (empty when nothing was found)."""
+    programs = command_programs(command)
+    reasons: List[str] = []
+    names = [p for p, _ in programs]
+    found = sorted({p for p in names if p in DESTRUCTIVE_PROGRAMS or p.startswith("mkfs.")})
+    if found:
+        reasons.append(f"Command includes potentially destructive operation: {', '.join(found)}")
+    for program, args in programs:
+        if program == "git":
+            reason = _git_reason(args)
+            if reason:
+                reasons.append(f"Command includes potentially destructive operation: {reason}")
+        elif program == "find":
+            lowered = [a.lower() for a in args]
+            if "-delete" in lowered:
+                reasons.append("Command includes potentially destructive operation: find -delete")
+            for flag in ("-exec", "-execdir", "-ok"):
+                if flag in lowered:
+                    target = lowered[lowered.index(flag) + 1 :][:1]
+                    if target and _program_name(target[0]) in DESTRUCTIVE_PROGRAMS:
+                        reasons.append(
+                            "Command includes potentially destructive operation: "
+                            f"find {flag} {target[0]}"
+                        )
+    # Inline code is cut apart by the split above (its ; and parentheses), so
+    # look at the whole command
+    interpreters = sorted({p for p in names if p in _INTERPRETERS})
+    if interpreters and _CODE_DELETES.search(command):
+        reasons.append(
+            "Command includes potentially destructive operation: "
+            f"{interpreters[0]} code that deletes files"
+        )
+    if any(p in _DOWNLOADERS for p in names) and any(
+        p in _SHELLS | _POWERSHELLS | _INTERPRETERS | {"iex", "invoke-expression"} for p in names
+    ):
+        reasons.append("Runs code downloaded from the internet")
+    elif any(p in ("iex", "invoke-expression") for p in names):
+        reasons.append("Runs code built from a string (Invoke-Expression)")
+    return reasons
+
+
 @dataclass
 class SafetyReport:
     safe: bool
@@ -141,13 +288,9 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
     is_windows = "Windows" in system_info
     is_unix = not is_windows  # Covers Linux, macOS, and other Unix-like systems
 
-    # Get OS-specific destructive tokens
-    if is_windows:
-        destructive_tokens = WINDOWS_DESTRUCTIVE_TOKENS | COMMON_DESTRUCTIVE_TOKENS
-        dangerous_patterns = WINDOWS_DANGEROUS_PATTERNS
-    else:
-        destructive_tokens = UNIX_DESTRUCTIVE_TOKENS | COMMON_DESTRUCTIVE_TOKENS
-        dangerous_patterns = UNIX_DANGEROUS_PATTERNS
+    # Drive-wide patterns depend on the OS; destructive programs don't (see
+    # DESTRUCTIVE_PROGRAMS)
+    dangerous_patterns = WINDOWS_DANGEROUS_PATTERNS if is_windows else UNIX_DANGEROUS_PATTERNS
 
     try:
         tokens = shlex.split(command) if command.strip() else []
@@ -157,13 +300,17 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
         # failing the whole request
         tokens = command.split()
     token_set = set(tokens)
+    # The programs the command runs: rm in "x;rm y" or "/bin/rm" counts, the
+    # word rm in "echo rm" doesn't
+    programs = {p for p, _ in command_programs(command)}
+    destructive = destructive_reasons(command)
     reasons: List[str] = []
     danger_level = "LOW"
     alternative = None
 
     # Check for sandbox mode - block all destructive commands
     if sandbox_mode:
-        if any(t in token_set for t in destructive_tokens):
+        if destructive:
             reasons.append(
                 "Sandbox mode: All destructive commands are blocked. To delete a file in "
                 "the project, use the delete_file tool."
@@ -177,12 +324,8 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
         # Normal mode - start with assumption that command is safe
         safe = True
 
-    # Check for destructive tokens
-    destructive_tokens_found = token_set & destructive_tokens
-    if destructive_tokens_found and not sandbox_mode:
-        reasons.append(
-            f"Command includes potentially destructive operation: {', '.join(destructive_tokens_found)}"
-        )
+    if destructive and not sandbox_mode:
+        reasons.extend(destructive)
         if danger_level == "LOW":
             danger_level = "MEDIUM"
         safe = False
@@ -219,7 +362,7 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
     # OS-specific checks
     if is_unix:
         # Check for absolute paths in rm commands (Unix/Linux/macOS)
-        if "rm" in token_set:
+        if "rm" in programs:
             # Look for paths that start with / but are not in safe directories
             for token in tokens:
                 if token.startswith("/") and not token.startswith(("/tmp", "/var/tmp")):
@@ -252,7 +395,7 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
                         safe = False
 
         # Check for recursive operations on home directory (Unix/Linux/macOS)
-        if ("rm" in token_set or "rmdir" in token_set) and any(
+        if ("rm" in programs or "rmdir" in programs) and any(
             flag in token_set for flag in ["-r", "-rf", "-R"]
         ):
             home_dir = os.path.expanduser("~")
@@ -268,7 +411,7 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
                         safe = False
     elif is_windows:
         # Check for drive-wide operations (Windows)
-        drive_operations = token_set & {"del", "rd", "rmdir", "deltree"}
+        drive_operations = programs & {"del", "rd", "rmdir", "deltree"}
         if drive_operations and any(flag in token_set for flag in ["/s", "/q", "/y"]):
             # Look for drive letters like C:\, D:\, etc.
             for token in tokens:
@@ -282,7 +425,7 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
                         safe = False
 
         # Check for format operations (Windows)
-        if "format" in token_set:
+        if "format" in programs:
             for token in tokens:
                 if re.match(r"[A-Za-z]:", token):
                     reasons.append("DANGER: Format command targeting drive")
@@ -297,7 +440,7 @@ def assess_command_safety(command: str, sandbox_mode: bool = False) -> SafetyRep
     if len(reasons) > 0 and not sandbox_mode:
         safe = False
 
-    if not safe and alternative is None and any(t in token_set for t in ["rm", "del", "rmdir"]):
+    if not safe and alternative is None and programs & {"rm", "del", "rmdir"}:
         if is_windows:
             alternative = "del *.tmp  # Delete specific files only"
         else:
