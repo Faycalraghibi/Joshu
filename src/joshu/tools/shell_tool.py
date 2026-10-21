@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 
+from joshu.core.secrets import child_environment
 from joshu.core.tool_registry import register_tool
 
 logger = logging.getLogger(__name__)
@@ -293,7 +294,7 @@ def run_shell_command(
         }
 
     try:
-        process_env = os.environ.copy()
+        process_env = child_environment()
         if env:
             process_env.update(env)
 
@@ -413,7 +414,7 @@ def run_detachable(
             encoding="utf-8",
             errors="replace",
             cwd=cwd,
-            env=os.environ.copy(),
+            env=child_environment(),
         )
     except Exception as e:
         return {"success": False, "error": str(e), "exit_code": -1, "command": command}
@@ -531,7 +532,7 @@ def start_background_process(
         }
 
     try:
-        process_env = os.environ.copy()
+        process_env = child_environment()
         if env:
             process_env.update(env)
 

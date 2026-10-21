@@ -45,7 +45,11 @@ def save_key(variable: str, value: str) -> Path:
     values = _read(path)
     values[variable] = value
     _write(path, values)
+    from joshu.core.secrets import note_loaded_variables
+
+    before = dict(os.environ)
     os.environ[variable] = value
+    note_loaded_variables(before)  # not passed on to commands
     return path
 
 
@@ -70,3 +74,19 @@ def load_saved_keys() -> None:
     """Set the saved keys that aren't already set (environment and project .env win)."""
     for key, value in _read(credentials_path()).items():
         os.environ.setdefault(key, value)
+
+
+def load_environment() -> None:
+    """
+    Load the project's .env (found from the working directory up) and the keys
+    saved by /login, and remember which variables Joshu set, so the secrets
+    among them aren't passed on to the commands it runs.
+    """
+    from dotenv import find_dotenv, load_dotenv
+
+    from joshu.core.secrets import note_loaded_variables
+
+    before = dict(os.environ)
+    load_dotenv(find_dotenv(usecwd=True))
+    load_saved_keys()  # after the environment and the project's .env
+    note_loaded_variables(before)
