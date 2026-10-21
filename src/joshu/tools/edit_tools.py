@@ -9,6 +9,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker
 from joshu.core.tool_registry import register_tool
 from joshu.tools.filesystem_tools import (
     _closest_match,
@@ -102,6 +103,8 @@ def multi_edit_tool(path: str, edits: List[Dict[str, Any]]) -> Dict[str, Any]:
             updated = apply_edits(original, edits)
         except ValueError as e:
             return {"success": False, "error": f"{e}. No edits were applied."}
+        if adds_redaction_marker(original, updated):
+            return {"success": False, "error": f"{REDACTION_ERROR} No edits were applied."}
         diff = generate_diff(
             original.replace("\r\n", "\n"), updated.replace("\r\n", "\n"), resolved.name
         )
