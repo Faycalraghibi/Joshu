@@ -60,7 +60,10 @@ class ToolExecutor:
         Raises:
             ToolExecutionError: If tool not found or disabled
         """
-        logger.info(f"Executing tool: {tool_name} with arguments: {arguments}")
+        from joshu.core.secrets import mask_secrets
+
+        # Arguments can hold secrets (a key in a command or a file): debug only, masked
+        logger.debug("Executing tool %s with arguments %s", tool_name, mask_secrets(str(arguments)))
 
         # Get the tool
         tool = self.registry.get_tool(tool_name)

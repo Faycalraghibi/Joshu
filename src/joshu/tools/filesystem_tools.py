@@ -19,7 +19,7 @@ from difflib import unified_diff
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
 
-from joshu.core.secrets import is_protected
+from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker, is_protected
 from joshu.core.tool_registry import register_tool
 
 logger = logging.getLogger(__name__)
@@ -461,12 +461,15 @@ def write_file_tool(
         diff = None
         is_new = not resolved.exists()
 
+        original = ""
         if not is_new:
             try:
                 original = resolved.read_text(encoding=encoding)
                 diff = generate_diff(original, content, resolved.name)
             except Exception:
                 pass
+        if adds_redaction_marker(original, content):
+            return {"success": False, "error": REDACTION_ERROR}
 
         # Create parent directories
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -962,6 +965,9 @@ def replace_tool(
 
         if not resolved.is_file():
             return {"success": False, "error": f"Not a file: {path}"}
+
+        if adds_redaction_marker(old_string, new_string):
+            return {"success": False, "error": REDACTION_ERROR}
 
         # Read as-is: keep the file's line endings (CRLF or LF) unchanged
         content = resolved.read_bytes().decode("utf-8")
