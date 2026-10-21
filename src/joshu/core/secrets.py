@@ -16,6 +16,7 @@ Two layers:
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import shlex
 from pathlib import PurePath
@@ -116,10 +117,79 @@ def _shell_reason(command: str) -> Optional[str]:
             segment.startswith(c) and c.endswith(":") for c in ENV_DUMP_COMMANDS
         ):
             return "the command prints environment variables, which may contain secrets"
+    for name in _variables_read(command):
+        if SECRET_NAME.search(name):
+            return f"the command reads {name}, an environment variable that may hold a secret"
     for token in _tokens(command):
         if is_protected(token):
             return f"the command uses {token}, a protected file that may contain secrets"
     return None
+
+
+# Names of variables that usually hold secrets
+SECRET_NAME = re.compile(
+    r"(?i)API[_-]?KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE[_-]?KEY|ACCESS[_-]?KEY|CREDENTIAL"
+)
+_NAME = r"([A-Za-z_][A-Za-z0-9_]*)"
+# Ways a command reads an environment variable: $X, ${X}, $env:X, %X%,
+# printenv X, os.environ["X"], os.getenv("X"), process.env.X / ["X"]
+_VARIABLE_READS = [
+    re.compile(r"\$\{?" + _NAME),
+    re.compile(r"(?i)\$env:" + _NAME),
+    re.compile(r"%" + _NAME + r"%"),
+    re.compile(r"\bprintenv\s+" + _NAME),
+    re.compile(r"environ(?:\.get)?\s*[\[(]\s*[\"']" + _NAME),
+    re.compile(r"getenv\(\s*[\"']" + _NAME),
+    re.compile(r"process\.env\.([A-Za-z_][A-Za-z0-9_]*)"),
+    re.compile(r"process\.env\[\s*[\"']" + _NAME),
+]
+
+
+def _variables_read(command: str) -> List[str]:
+    return [m.group(1) for pattern in _VARIABLE_READS for m in pattern.finditer(command)]
+
+
+# ------------------------------------------------- environment of child commands
+
+# Variables Joshu set from a .env file or saved keys (see note_loaded_variables)
+_loaded_variables: set = set()
+# Never passed on: the A2A server's own token
+ALWAYS_HIDDEN_VARIABLES = {"JOSHU_A2A_TOKEN"}
+
+
+def note_loaded_variables(before: Dict[str, str]) -> None:
+    """Remember the variables set or changed since `before`: Joshu loaded them."""
+    for key, value in os.environ.items():
+        if before.get(key) != value:
+            _loaded_variables.add(key)
+
+
+def child_environment() -> Dict[str, str]:
+    """
+    The environment for commands Joshu runs: its own, without the secrets
+    Joshu loaded itself (provider keys from .env or /login) and its A2A
+    token. What the user's shell already had is passed on unchanged.
+    """
+    env = dict(os.environ)
+    for key in list(env):
+        if key in ALWAYS_HIDDEN_VARIABLES or (key in _loaded_variables and SECRET_NAME.search(key)):
+            del env[key]
+    return env
+
+
+# ------------------------------------------------- masked text written back
+
+REDACTION_MARKER = "[redacted"
+REDACTION_ERROR = (
+    "The new text contains a [redacted ...] marker. Secrets are masked in what you "
+    "read, so writing the marker would replace the real value in the file. Leave the "
+    "lines with secrets out of the edit (edit the lines around them with replace)."
+)
+
+
+def adds_redaction_marker(before: str, after: str) -> bool:
+    """Whether `after` has more redaction markers than `before`."""
+    return after.count(REDACTION_MARKER) > before.count(REDACTION_MARKER)
 
 
 def _tokens(command: str) -> List[str]:
@@ -153,7 +223,20 @@ _PATTERNS = [
     ("Slack token", re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}")),
     ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}")),
     ("JWT", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("Stripe key", re.compile(r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}")),
+    ("GitLab token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
+    ("npm token", re.compile(r"\bnpm_[A-Za-z0-9]{36,}")),
+    ("Groq key", re.compile(r"\bgsk_[A-Za-z0-9]{40,}")),
+    ("xAI key", re.compile(r"\bxai-[A-Za-z0-9]{40,}")),
+    ("Google OAuth token", re.compile(r"\bya29\.[A-Za-z0-9_-]{20,}")),
 ]
+# Secrets masked with the text around them kept: "Bearer <token>",
+# "scheme://user:<password>@host"
+_KEEP_AROUND = [
+    re.compile(r"(?i)(\bBearer\s+)([A-Za-z0-9._~+/-]{16,}=*)()"),
+    re.compile(r"(\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/@]+:)([^\s@/]+)(@)"),
+]
+_PASSWORD_NAME = re.compile(r"(?i)PASSWORD|PASSWD|SECRET")
 # KEY=value / "token": "value" for names that look secret
 _ASSIGNMENT = re.compile(
     r"""(?ix)
@@ -170,24 +253,32 @@ def mask_secrets(text: str) -> str:
         return text
     for label, pattern in _PATTERNS:
         text = pattern.sub(f"[redacted {label}]", text)
+    for pattern in _KEEP_AROUND:
+        text = pattern.sub(lambda m: f"{m.group(1)}[redacted]{m.group(3)}", text)
 
     def assignment(match: "re.Match[str]") -> str:
         value = match.group(3)
-        if not _looks_secret(value):
+        if not _looks_secret(value, password=bool(_PASSWORD_NAME.search(match.group(1)))):
             return match.group(0)
         return f"{match.group(1)}{match.group(2)}[redacted]"
 
     return _ASSIGNMENT.sub(assignment, text)
 
 
-def _looks_secret(value: str) -> bool:
-    """A literal secret rather than code (`os.environ["KEY"]`) or a number."""
+def _looks_secret(value: str, password: bool = False) -> bool:
+    """
+    A literal secret rather than code (`os.environ["KEY"]`) or a number. A
+    password can be letters only (`correcthorse`), so for names like PASSWORD
+    any such value counts.
+    """
     if value.startswith("[redacted") or any(c in value for c in "()[]{}$<>"):
         return False
     if value.isdigit() or value.lower() in ("true", "false", "none", "null", "changeme"):
         return False
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+", value):
         return False  # attribute access such as settings.API_KEY
+    if password:
+        return True
     has_letter = any(c.isalpha() for c in value)
     has_digit = any(c.isdigit() for c in value)
     return (has_letter and has_digit) or len(value) >= 20

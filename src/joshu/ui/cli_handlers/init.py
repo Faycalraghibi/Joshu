@@ -2,8 +2,6 @@
 
 import logging
 
-from dotenv import load_dotenv
-
 from joshu.core.config import get_config_manager
 from joshu.core.context_provider import ContextProvider
 from joshu.tools.system_info import get_detailed_system_info
@@ -18,10 +16,9 @@ def initialize_context() -> tuple:
     Returns:
         tuple: (config_manager, context_provider, current_model)
     """
-    load_dotenv()
-    from joshu.core.credentials import load_saved_keys
+    from joshu.core.credentials import load_environment
 
-    load_saved_keys()  # /login keys, after the environment and the project's .env
+    load_environment()  # the project's .env, then /login keys
 
     config_manager = get_config_manager()
     current_model = config_manager.get("model")

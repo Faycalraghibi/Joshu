@@ -151,6 +151,22 @@ Keys elsewhere that show up in tool output are still masked before the model
 sees them, and without network nothing can leave the machine. Docker mounts
 only the working directory.
 
+## Keys in the environment
+
+- Keys Joshu loads itself (the project's `.env`, keys saved with `/login`) are
+  not passed on to the commands it runs, nor is the A2A server's token.
+  Variables your shell already had are passed on unchanged.
+- A command that reads a variable named like a secret (`*_API_KEY`,
+  `*TOKEN*`, `*SECRET*`, `*PASSWORD*`, ...) through `$X`, `${X}`, `$env:X`,
+  `%X%`, `printenv X`, `os.environ` / `os.getenv` or `process.env` asks
+  first, in every mode; so does `env` / `printenv` / `set` on its own.
+- Masking covers OpenAI-style, Anthropic, NVIDIA, GitHub, GitLab, AWS, Google,
+  Slack, Hugging Face, Stripe, npm, Groq and xAI keys, JWTs, `Bearer` tokens,
+  passwords in URLs and `KEY=value` / `"password": "..."` assignments.
+- An edit that would write a `[redacted ...]` marker into a file is refused:
+  the model only saw the masked value, and writing it back would replace the
+  real secret.
+
 ## Programmatic Usage
 
 ### Safety Assessment
