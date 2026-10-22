@@ -143,11 +143,12 @@ def handle_examples() -> None:
     console.print('  joshu "explain what this regex does: ^[a-zA-Z0-9+_.-]+@[a-zA-Z0-9.-]+$"\n')
 
     console.print("[cyan]Interactive Mode:[/cyan]")
-    console.print("  joshu --interactive\n")
+    console.print("  joshu                 # start a conversation")
+    console.print("  joshu -c              # continue the last one here\n")
 
     console.print("[cyan]Safety Features:[/cyan]")
-    console.print('  joshu "delete all files in /home"  # Will be blocked for safety')
-    console.print('  joshu run --sandbox "delete all files"  # Sandbox mode for testing\n')
+    console.print('  joshu run --permission-mode plan "how is auth done?"  # read-only')
+    console.print("  # Edits show a diff and commands ask first; destructive ones always ask\n")
 
     console.print("[cyan]Configuration:[/cyan]")
     console.print("  joshu config --list")
@@ -169,7 +170,7 @@ def handle_commands_list(category: Optional[str]) -> None:
         console.print("  git       - Git version control")
         console.print("  docker    - Docker container management")
         console.print(
-            "\nUse 'joshu --commands [category]' to see examples for a specific category.\n"
+            "\nUse 'joshu commands <category>' to see examples for a specific category.\n"
         )
         return
 

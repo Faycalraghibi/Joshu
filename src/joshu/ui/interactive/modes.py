@@ -15,11 +15,16 @@ class ModeHandler:
 
     def __init__(self, interactive_mode):
         self.interactive_mode = interactive_mode
-        self.model = interactive_mode.model
         self.sandbox = interactive_mode.sandbox
         self.context_provider = interactive_mode.context_provider
         self.config_manager = interactive_mode.config_manager
         self._client = None
+        self._client_model: Optional[str] = None
+
+    @property
+    def model(self) -> str:
+        """The session's model (it changes with /model)."""
+        return self.interactive_mode.model
 
     def _get_llm_response(
         self,
@@ -37,8 +42,9 @@ class ModeHandler:
         """
         from joshu.core.llm_client import create_chat_client
 
-        if self._client is None:
+        if self._client is None or self._client_model != self.model:
             self._client = create_chat_client(self.model)
+            self._client_model = self.model
 
         messages = [{"role": "system", "content": system_prompt}]
         for msg in context_messages:

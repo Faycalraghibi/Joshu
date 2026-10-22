@@ -987,12 +987,49 @@ def subcommand_names() -> set:
     return names
 
 
+TOP_LEVEL_OPTIONS = {"--help", "-h", "--version", "-v", "--install-completion", "--show-completion"}
+PRINT_OPTIONS = {"-p", "--print"}
+
+
+def subcommand_for_options(args: list) -> str:
+    """
+    The subcommand `joshu <options...>` means, as in `claude -c` / `claude -p`:
+    `interactive` when every option is one it takes and there is no prompt
+    (`joshu -c`, `joshu --resume id`), otherwise `run` (`joshu -p "..."`,
+    `joshu -c "now add tests"`).
+    """
+    import inspect
+
+    if any(a in PRINT_OPTIONS for a in args):
+        return "run"
+    # The options `interactive` takes, from its signature: name -> takes a value
+    takes_value = {}
+    for param in inspect.signature(interactive).parameters.values():
+        info = param.default
+        is_flag = param.annotation in (bool, "bool")
+        for name in getattr(info, "param_decls", None) or ():
+            takes_value[name] = not is_flag
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        name = arg.split("=", 1)[0]
+        if not arg.startswith("-"):
+            return "run"  # a prompt
+        if name not in takes_value:
+            return "run"  # an option only `run` has
+        i += 2 if takes_value[name] and "=" not in arg else 1
+    return "interactive"
+
+
 def main() -> None:
     """Main entry point."""
     _ensure_utf8_output()
     # Plain `joshu` starts a conversation (`joshu --help` lists the commands)
     if len(sys.argv) == 1:
         sys.argv.append("interactive")
+    # Options without a subcommand: `joshu -c`, `joshu -p "..."`
+    elif sys.argv[1].startswith("-") and sys.argv[1] not in TOP_LEVEL_OPTIONS:
+        sys.argv.insert(1, subcommand_for_options(sys.argv[1:]))
     if len(sys.argv) > 1:
         first_arg = sys.argv[1]
         if first_arg not in SUBCOMMANDS and not first_arg.startswith("-"):
