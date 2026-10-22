@@ -7,10 +7,12 @@ This module enables the LLM to retrieve and summarize web content.
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
+import socket
 from typing import Any, Dict, Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +66,65 @@ def is_valid_url(url: str) -> bool:
         return False
 
 
+MAX_REDIRECTS = 5
+
+
+def _is_private_address(address: str) -> bool:
+    ip = ipaddress.ip_address(address.split("%")[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _resolves_to_private(host: str) -> bool:
+    """
+    Whether `host` is, or resolves to, a loopback, private, link-local (cloud
+    metadata) or otherwise non-public address. A name that doesn't resolve
+    isn't refused here: the request then fails on its own.
+    """
+    host = host.strip("[]").lower()
+    if not host:
+        return True
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return _is_private_address(host)
+    except ValueError:
+        pass  # a name, not an address
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except (socket.gaierror, UnicodeError, OSError):
+        return False
+    return any(_is_private_address(str(info[4][0])) for info in infos)
+
+
+def _private_target_error(url: str) -> Optional[str]:
+    host = urlparse(url).hostname or ""
+    if _private_fetch_allowed() or not _resolves_to_private(host):
+        return None
+    return (
+        f"Refused to fetch {url}: {host} is a local or private address (localhost, "
+        "the local network or cloud metadata). Use a shell command such as curl for "
+        "a local server, or set web_fetch_allow_private: true."
+    )
+
+
+def _private_fetch_allowed() -> bool:
+    try:
+        from joshu.core.config import get_config_manager
+
+        return bool(get_config_manager().get("web_fetch_allow_private", False))
+    except Exception:
+        return False
+
+
 def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """
     Fetch raw content from a URL using httpx.
@@ -107,7 +168,33 @@ def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
             "Accept-Language": "en-US,en;q=0.5",
         }
 
-        response = httpx.get(url, timeout=timeout, headers=headers, follow_redirects=True)
+        # Redirects are followed one at a time, so each target is checked:
+        # a public page can't send the request to a local address
+        target = url
+        for _ in range(MAX_REDIRECTS + 1):
+            refused = _private_target_error(target)
+            if refused:
+                return {
+                    "success": False,
+                    "url": url,
+                    "content": None,
+                    "content_type": None,
+                    "error": refused,
+                }
+            response = httpx.get(target, timeout=timeout, headers=headers, follow_redirects=False)
+            location = response.headers.get("location")
+            if response.status_code in (301, 302, 303, 307, 308) and location:
+                target = urljoin(target, location)
+                continue
+            break
+        else:
+            return {
+                "success": False,
+                "url": url,
+                "content": None,
+                "content_type": None,
+                "error": f"Too many redirects (more than {MAX_REDIRECTS})",
+            }
 
         if response.status_code >= 400:
             return {

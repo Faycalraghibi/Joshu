@@ -29,6 +29,7 @@ Add to `config/config.yaml`:
 web_fetch_enabled: true          # Enable/disable web fetch
 web_fetch_timeout: 15            # Request timeout in seconds
 web_fetch_max_content_length: 50000  # Max characters to return
+web_fetch_allow_private: false   # Allow localhost and private addresses
 ```
 
 ## Security
@@ -37,6 +38,12 @@ The `web_fetch` tool requires **user approval** before accessing any URL. This s
 - Prevents unauthorized external requests
 - Gives you control over what URLs are accessed
 - Matches Gemini CLI's security model
+
+Local and private addresses are refused, in every mode: `localhost`, loopback,
+the local network (`10.*`, `192.168.*`, ...) and link-local addresses such as
+the cloud metadata service (`169.254.169.254`). Redirects are followed one at a
+time and each target is checked the same way. To read a local server, use a
+shell command (`curl`), or set `web_fetch_allow_private: true`.
 
 ## Use Cases
 
