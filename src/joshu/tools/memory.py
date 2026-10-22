@@ -251,7 +251,10 @@ def save_memory_to_file(facts: List[str], append: bool = True) -> Dict[str, Any]
         all_facts = existing_facts.copy()
         new_count = 0
         for fact in facts:
-            if fact not in all_facts:
+            # One line per fact: a newline would let a fact add its own
+            # heading or instructions to the file
+            fact = " ".join(str(fact).split())
+            if fact and fact not in all_facts:
                 all_facts.append(fact)
                 new_count += 1
 

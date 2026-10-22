@@ -142,7 +142,8 @@ permissions:
 
 A rule is a tool name, optionally with a glob over its main argument (the
 command for `run_shell_command`, the path for file tools, the URL for
-`web_fetch`). Deny rules block the call without asking, in every mode. Allow
+`web_fetch`; in a URL pattern such as `https://*.github.com/*` the wildcard in the host
+matches only the host). Deny rules block the call without asking, in every mode. Allow
 rules skip the prompt; commands flagged as unsafe still ask. In interactive
 mode, `/permissions allow <rule>` and `/permissions deny <rule>` save a rule
 to your user config.
@@ -162,7 +163,7 @@ to your user config.
 | `bash_output`, `kill_bash` | Read the output of / stop a background command (loaded when one starts); `bash_output` can wait, `until` its output matches a regex (a server's "Listening on") or, with `timeout` alone, until it ends | no |
 | `web_search` / `web_fetch` | Search the web / fetch a URL | no / yes |
 | `write_todos` | Track steps | no |
-| `memory` | Save, read or delete notes kept across sessions | no |
+| `memory` | Save, read or delete notes kept across sessions | save and delete: as an edit (asked in default mode, refused in plan mode) |
 | `skill` | Load a skill's instructions (when skills exist) | no |
 | `task` | Delegate research to a read-only sub-agent, or (`edit: true`) changes to one working in its own git worktree; `background: true` runs a read-only one while the agent goes on | no |
 | `task_output` | The answer of a background task, or that it's still running (loaded when one starts) | no |
