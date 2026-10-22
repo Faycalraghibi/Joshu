@@ -884,6 +884,7 @@ class CommandHandler(ExtraCommands, MoreCommands):
             return True
 
         self.config_manager.set("permission_mode", mode.value)
+        self.config_manager.save_config()
         agent = self.interactive_mode.agent
         if agent is not None and self.interactive_mode.interaction_mode != "plan":
             agent.set_mode(mode)
