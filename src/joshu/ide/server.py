@@ -7,6 +7,7 @@ Receives context updates from VS Code extension and manages diffs.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -137,12 +138,18 @@ class IDEServer:
         server_instance = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                # Basic token check
+            def _authorized(self) -> bool:
                 auth = self.headers.get("Authorization", "")
-                if not auth.startswith("Bearer ") or auth[7:] != server_instance.config.token:
-                    self.send_response(401)
-                    self.end_headers()
+                if auth.startswith("Bearer ") and hmac.compare_digest(
+                    auth[7:].encode(), server_instance.config.token.encode()
+                ):
+                    return True
+                self.send_response(401)
+                self.end_headers()
+                return False
+
+            def do_POST(self):
+                if not self._authorized():
                     return
 
                 content_length = int(self.headers.get("Content-Length", 0))
@@ -183,6 +190,9 @@ class IDEServer:
                 self.wfile.write(json.dumps(response).encode())
 
             def do_GET(self):
+                # The context holds selected code and file paths: only /health is open
+                if self.path != "/health" and not self._authorized():
+                    return
                 if self.path == "/context":
                     response = server_instance.context.to_dict()
                 elif self.path == "/health":

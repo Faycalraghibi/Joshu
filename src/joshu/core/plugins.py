@@ -251,7 +251,7 @@ def fetch(source: str, into: Path) -> Path:
     if is_git_source(source):
         try:
             result = subprocess.run(
-                ["git", "clone", "--depth", "1", "--quiet", source, str(into)],
+                ["git", "clone", "--depth", "1", "--quiet", "--", source, str(into)],
                 capture_output=True,
                 text=True,
                 timeout=300,
