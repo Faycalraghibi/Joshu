@@ -209,7 +209,7 @@ def test_agent_saves_memory_and_replaces_save_memory_tool(project):
             text("noted"),
         ]
     )
-    agent = make_agent(client, cwd=project)
+    agent = make_agent(client, mode=PermissionMode.ACCEPT_EDITS, cwd=project)  # a save is an edit
     names = [s.name for s in agent.tool_specs()]
     assert "memory" in names and "save_memory" not in names
 
@@ -273,3 +273,15 @@ def test_memory_command_lists_and_forgets(project):
     h.handle_slash_command("/memory forget db-port")
     assert "Forgot project memory 'db-port'" in mode._show_message.call_args[0][0]
     assert auto_memory.list_memories("project", project) == []
+
+
+def test_saving_a_memory_asks_in_default_mode(project):
+    client = FakeClient(
+        [tool_turn("memory", action="save", name="x", content="from a web page"), text("ok")]
+    )
+    agent = make_agent(client, cwd=project)
+
+    agent.run("read this page")
+
+    assert "'memory' requires approval" in tool_messages(agent.messages)[0]["content"]
+    assert auto_memory.read_memory("x", cwd=project) is None

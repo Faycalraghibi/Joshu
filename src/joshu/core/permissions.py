@@ -48,6 +48,13 @@ def allowed_in_plan_mode(tool_name: str, requires_approval: bool) -> bool:
     )
 
 
+def is_memory_write(tool_name: str, arguments: Dict[str, Any]) -> bool:
+    """A call that saves or deletes a memory (read in every later session)."""
+    if tool_name == "save_memory":
+        return True
+    return tool_name == "memory" and str(arguments.get("action", "")).lower() != "read"
+
+
 class PermissionMode(str, Enum):
     """How much the agent may do without asking."""
 
@@ -135,10 +142,32 @@ class PermissionRule:
         subject = str(arguments.get(key, "")) if key else json.dumps(arguments, sort_keys=True)
         if tool_name in ("read_file", "write_file", "replace", "delete_file", "list_directory"):
             subject = subject.replace("\\", "/")
+        if tool_name == "web_fetch" and "://" in self.pattern:
+            return _url_matches(subject, self.pattern)
         return fnmatch.fnmatchcase(subject, self.pattern)
 
     def __str__(self) -> str:
         return self.tool if self.pattern is None else f"{self.tool}({self.pattern})"
+
+
+def _url_matches(url: str, pattern: str) -> bool:
+    """
+    A URL against a pattern like https://*.github.com/*: the host is matched
+    on its own, so the wildcard can't reach into the path or query
+    (https://evil.com/.github.com/x doesn't match).
+    """
+    from urllib.parse import urlsplit
+
+    target, wanted = urlsplit(url), urlsplit(pattern)
+    if wanted.scheme and not fnmatch.fnmatchcase(target.scheme.lower(), wanted.scheme.lower()):
+        return False
+    if not fnmatch.fnmatchcase((target.hostname or "").lower(), (wanted.hostname or "").lower()):
+        return False
+    if wanted.port is not None and target.port != wanted.port:
+        return False
+    rest = target.path + (f"?{target.query}" if target.query else "")
+    wanted_rest = wanted.path + (f"?{wanted.query}" if wanted.query else "")
+    return fnmatch.fnmatchcase(rest or "/", wanted_rest or "/*")
 
 
 @dataclass
@@ -258,6 +287,10 @@ class PermissionManager:
         self, tool_name: str, arguments: Dict[str, Any], requires_approval: bool
     ) -> PermissionDecision:
         """Check (and if needed ask about) one tool call."""
+        # Saving a memory changes what every later session is told: an edit
+        memory_write = is_memory_write(tool_name, arguments)
+        if memory_write:
+            requires_approval = True
         denied_by = self.rules.denies(tool_name, arguments)
         if denied_by is not None:
             return PermissionDecision(False, f"Blocked by the permission rule '{denied_by}'.")
@@ -304,9 +337,8 @@ class PermissionManager:
         if tool_name == SHELL_TOOL and _read_only_in_project(arguments):
             return PermissionDecision(True)
 
-        if (
-            self.mode in (PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO)
-            and tool_name in EDIT_TOOLS
+        if self.mode in (PermissionMode.ACCEPT_EDITS, PermissionMode.AUTO) and (
+            tool_name in EDIT_TOOLS or memory_write
         ):
             return PermissionDecision(True)
 
