@@ -624,7 +624,11 @@ def _notebook_preview(arguments: Dict[str, Any]) -> str:
 
 
 def _replace_preview(arguments: Dict[str, Any]) -> str:
-    from joshu.tools.filesystem_tools import generate_diff, resolve_path
+    from joshu.tools.filesystem_tools import (
+        generate_diff,
+        resolve_path,
+        tolerant_replace,
+    )
 
     path = str(arguments.get("path", ""))
     resolved = resolve_path(path)
@@ -632,6 +636,11 @@ def _replace_preview(arguments: Dict[str, Any]) -> str:
     old = str(arguments.get("old_string", ""))
     new = str(arguments.get("new_string", ""))
     if old not in content:
+        # The tool also applies an edit that differs only in whitespace:
+        # show that diff rather than saying it will fail
+        tolerant = None if arguments.get("all_occurrences") else tolerant_replace(content, old, new)
+        if tolerant is not None:
+            return generate_diff(content, tolerant[0], path) or "(no change)"
         return f"{path}: old_string not found (the tool will fail)"
     count = -1 if arguments.get("all_occurrences") else 1
     return generate_diff(content, content.replace(old, new, count), path) or "(no change)"
