@@ -137,10 +137,21 @@ def test_cli_doesnt_load_the_heavy_parts_at_startup():
     code = (
         "import sys, joshu.ui.cli; "
         "print([m for m in ('prompt_toolkit', 'joshu.mcp.discovery', 'httpx', "
-        "'joshu.ui.interactive.interactive_mode') if m in sys.modules])"
+        "'joshu.ui.interactive.interactive_mode', 'chromadb', 'sentence_transformers', "
+        "'torch') if m in sys.modules])"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.stdout.strip() == "[]", out.stderr
+
+
+def test_context_provider_does_not_load_the_embedding_model_until_needed():
+    code = (
+        "import sys; from joshu.core.context_provider import ContextProvider; "
+        "ContextProvider(config={'attention_enabled': True}); "
+        "print([m for m in ('sentence_transformers', 'torch') if m in sys.modules])"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.strip().splitlines()[-1] == "[]", out.stderr
 
 
 def test_mcp_starts_in_the_background_and_the_agent_waits(monkeypatch):

@@ -89,6 +89,10 @@ package-dir = {"" = "src"}
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.pytest.ini_options]
+# Not benchmarks/: their tasks hold checks meant to fail until a task is done
+testpaths = ["tests"]
+
 [tool.ruff]
 line-length = 100
 fix = true

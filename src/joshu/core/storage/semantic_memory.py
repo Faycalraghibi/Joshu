@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import logging
 import time
 from dataclasses import dataclass
@@ -10,23 +11,11 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-# Try to import optional dependencies
-try:
-    import chromadb
-    from chromadb.config import Settings
-
-    CHROMADB_AVAILABLE = True
-except ImportError:
-    CHROMADB_AVAILABLE = False
-    logger.debug("ChromaDB not available. Semantic memory will be disabled.")
-
-try:
-    from sentence_transformers import SentenceTransformer
-
-    SENTENCE_TRANSFORMERS_AVAILABLE = True
-except ImportError:
-    SENTENCE_TRANSFORMERS_AVAILABLE = False
-    logger.debug("sentence-transformers not available. Semantic memory will be disabled.")
+# Optional dependencies (`joshu[use]`): only checked here, imported when
+# semantic memory is used. Importing chromadb takes seconds (and pulls in
+# httpx), and this module is loaded at startup.
+CHROMADB_AVAILABLE = importlib.util.find_spec("chromadb") is not None
+SENTENCE_TRANSFORMERS_AVAILABLE = importlib.util.find_spec("sentence_transformers") is not None
 
 
 @dataclass
@@ -74,15 +63,35 @@ class SemanticMemory:
 
         self._enabled = True
         self.collection_name = collection_name
+        self._model_name = embedding_model
+        self.client = None
+        self.collection = None
+        self.embedding_model = None
+        self._loaded = False
 
         # Set up persist directory
         if persist_directory is None:
             persist_directory = Path.cwd() / ".joshu_chromadb"
         self.persist_directory = Path(persist_directory)
+
+    def _load(self) -> None:
+        """
+        Open the ChromaDB collection and load the embedding model, on first
+        use: together they take seconds, and a SemanticMemory is created at
+        every start.
+        """
+        if self._loaded or not self._enabled:
+            return
+        self._loaded = True
+        collection_name = self.collection_name
+        embedding_model = self._model_name
         self.persist_directory.mkdir(parents=True, exist_ok=True)
 
         # Initialize ChromaDB client (persistent, local mode)
         try:
+            import chromadb
+            from chromadb.config import Settings
+
             self.client = chromadb.PersistentClient(
                 path=str(self.persist_directory),
                 settings=Settings(anonymized_telemetry=False, allow_reset=True),
@@ -103,6 +112,8 @@ class SemanticMemory:
 
         # Load embedding model
         try:
+            from sentence_transformers import SentenceTransformer
+
             self.embedding_model = SentenceTransformer(embedding_model)
             logger.info(f"Loaded embedding model: {embedding_model}")
         except Exception as e:
@@ -138,6 +149,7 @@ class SemanticMemory:
         Returns:
             True if successful, False otherwise
         """
+        self._load()
         if not self._enabled or self.collection is None or self.embedding_model is None:
             logger.debug("Semantic memory disabled, skipping add")
             return False
@@ -205,6 +217,7 @@ class SemanticMemory:
         Returns:
             List of SemanticMemoryEntry objects, sorted by relevance
         """
+        self._load()
         if not self._enabled or self.collection is None or self.embedding_model is None:
             logger.debug("Semantic memory disabled, returning empty results")
             return []
@@ -311,6 +324,7 @@ class SemanticMemory:
         Returns:
             Number of entries deleted
         """
+        self._load()
         if not self._enabled or self.collection is None:
             return 0
 
@@ -338,6 +352,7 @@ class SemanticMemory:
         Returns:
             True if successful, False otherwise
         """
+        self._load()
         if not self._enabled or self.client is None:
             return False
 
@@ -362,6 +377,7 @@ class SemanticMemory:
         Returns:
             Number of memories stored
         """
+        self._load()
         if not self._enabled or self.collection is None:
             return 0
 
