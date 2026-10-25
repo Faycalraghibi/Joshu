@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
 import time
@@ -27,17 +28,13 @@ from .storage.semantic_memory import SemanticMemory
 
 logger = logging.getLogger(__name__)
 
-# Try to import dependencies for attention mechanism (optional)
-try:
-    from sentence_transformers import SentenceTransformer
-    from sklearn.metrics.pairwise import cosine_similarity
-
-    ATTENTION_AVAILABLE = True
-except ImportError:
-    ATTENTION_AVAILABLE = False
-    logger.debug(
-        "Attention mechanism dependencies not available. Install with: pip install 'joshu[use]'"
-    )
+# Dependencies of the attention mechanism (`joshu[use]`): only checked here,
+# imported on first use. sentence_transformers imports torch and transformers,
+# several seconds, and this module is loaded at startup.
+ATTENTION_AVAILABLE = (
+    importlib.util.find_spec("sentence_transformers") is not None
+    and importlib.util.find_spec("sklearn") is not None
+)
 
 
 @dataclass
@@ -106,17 +103,10 @@ class ContextProvider:
         self.attention_recency_weight = self.config.get("attention_recency_weight", 0.2)
         self.max_context_turns = self.config.get("max_context_turns", 10)
 
-        # Initialize embedding model for attention mechanism if enabled
-        self.embedding_model = None
-        if self.attention_enabled and ATTENTION_AVAILABLE:
-            try:
-                # Use a lightweight model for efficiency (all-MiniLM-L6-v2)
-                self.embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-                logger.debug("Attention mechanism initialized with sentence-transformers")
-            except Exception as e:
-                logger.warning(f"Failed to load sentence transformer for attention: {e}")
-                self.attention_enabled = False
-        elif self.attention_enabled and not ATTENTION_AVAILABLE:
+        # The embedding model for the attention mechanism loads on first use
+        # (`embedding_model`): loading it here made every start take seconds
+        self._embedding_model: Any = None
+        if self.attention_enabled and not ATTENTION_AVAILABLE:
             logger.info(
                 "Attention mechanism requested but dependencies not available. Install with: pip install 'joshu[use]'"
             )
@@ -464,6 +454,25 @@ class ContextProvider:
         """
         return self.memory_store.get(key)
 
+    @property
+    def embedding_model(self) -> Any:
+        """The attention mechanism's model, loaded on first use; None when it's off."""
+        if self._embedding_model is None and self.attention_enabled and ATTENTION_AVAILABLE:
+            try:
+                from sentence_transformers import SentenceTransformer
+
+                # A lightweight model (all-MiniLM-L6-v2)
+                self._embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+                logger.debug("Attention mechanism initialized with sentence-transformers")
+            except Exception as e:
+                logger.warning(f"Failed to load sentence transformer for attention: {e}")
+                self.attention_enabled = False
+        return self._embedding_model
+
+    @embedding_model.setter
+    def embedding_model(self, model: Any) -> None:
+        self._embedding_model = model
+
     def _calculate_attention_score(
         self, turn_text: str, current_query: str, turn_index: int, total_turns: int
     ) -> float:
@@ -485,6 +494,8 @@ class ContextProvider:
 
         # 1. Semantic Similarity Score
         try:
+            from sklearn.metrics.pairwise import cosine_similarity
+
             embeddings = self.embedding_model.encode([turn_text, current_query])
             similarity_score = cosine_similarity([embeddings[0]], [embeddings[1]])[0][0]
         except Exception as e:

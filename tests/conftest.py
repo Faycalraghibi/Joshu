@@ -68,6 +68,22 @@ def _env_defaults(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _restore_tool_registry():
+    """
+    Tests that clear or change the global tool registry don't leak into
+    later tests (tests/tools emptied it, and agent tests run after them found
+    no read_file).
+    """
+    from joshu.core.tool_registry import ToolRegistry
+
+    registry = ToolRegistry()
+    saved = dict(registry._tools)
+    yield
+    registry._tools.clear()
+    registry._tools.update(saved)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_joshu_home(monkeypatch, tmp_path):
     """Keep sessions and other per-user data out of the real ~/.joshu."""
     monkeypatch.setenv("JOSHU_HOME", str(tmp_path / "joshu_home"))

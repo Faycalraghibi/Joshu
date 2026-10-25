@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 function Resolve-Python {
   if (Get-Command python -ErrorAction SilentlyContinue) { return "python" }
   if (Get-Command python3 -ErrorAction SilentlyContinue) { return "python3" }
-  throw "Python not found in PATH. Install Python 3.8+ and retry."
+  throw "Python not found in PATH. Install Python 3.10+ and retry."
 }
 
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -72,12 +72,12 @@ Write-Host "  Created: $cacheDir"
 
 Write-Host "`n[done] Development environment ready!`n" -ForegroundColor Green
 Write-Host "Next steps:"
-Write-Host "  1) Set OpenRouter API key (required):"
-Write-Host "     `$env:OPENROUTER_API_KEY = `"sk-or-v1-...`""
-Write-Host "     # Or add to .env file: OPENROUTER_API_KEY=sk-or-v1-..."
+Write-Host "  1) Set an API key for the default model (NVIDIA, free at build.nvidia.com):"
+Write-Host "     `$env:NVIDIA_API_KEY = `"nvapi-...`""
+Write-Host "     # Or add it to .env: NVIDIA_API_KEY=nvapi-..."
 Write-Host ""
-Write-Host "  2) Optional: Configure model (default: poolside/laguna-s-2.1:free):"
-Write-Host "     .\setup_config.ps1"
+Write-Host "  2) Optional: choose another provider or model:"
+Write-Host "     joshu providers; joshu use <model> -p <provider>"
 Write-Host ""
 Write-Host "  3) Optional: Install all features (semantic memory, local LLMs):"
 Write-Host "     pip install -e .[use]"
@@ -86,5 +86,5 @@ Write-Host "  4) Run tests to verify installation:"
 Write-Host "     pytest -q"
 Write-Host ""
 Write-Host "  5) Start using Joshu:"
-Write-Host "     joshu interactive"
-Write-Host "     joshu `"show disk usage`" -y"
+Write-Host "     joshu"
+Write-Host "     joshu `"why does test_login fail?`""
