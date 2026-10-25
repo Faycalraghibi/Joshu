@@ -15,7 +15,7 @@ resolve_python() {
   elif command -v python &> /dev/null; then
     echo "python"
   else
-    echo "Error: Python not found in PATH. Install Python 3.8+ and retry." >&2
+    echo "Error: Python not found in PATH. Install Python 3.10+ and retry." >&2
     exit 1
   fi
 }
@@ -70,12 +70,7 @@ if [ ! -d "$JOSHU_CONFIG_DIR" ]; then
     echo "  Created: $JOSHU_CONFIG_DIR"
 fi
 
-# Create default user config if it doesn't exist
 USER_CONFIG_PATH="$JOSHU_CONFIG_DIR/config.yaml"
-if [ ! -f "$USER_CONFIG_PATH" ]; then
-    echo "model: poolside/laguna-s-2.1:free" > "$USER_CONFIG_PATH"
-    echo "  Created: $USER_CONFIG_PATH"
-fi
 
 # Clear cache folder
 echo "[info] Clearing cache folder"
@@ -89,11 +84,11 @@ echo "  Created: $CACHE_DIR"
 
 echo -e "\n[done] Development environment ready!\n"
 echo "Next steps:"
-echo "  1) Set OpenRouter API key (required):"
-echo "     export OPENROUTER_API_KEY=\"sk-or-v1-...\""
-echo "     # Or add to .env file: OPENROUTER_API_KEY=sk-or-v1-..."
+echo "  1) Set an API key for the default model (NVIDIA, free at build.nvidia.com):"
+echo "     export NVIDIA_API_KEY=\"nvapi-...\""
+echo "     # Or add it to .env: NVIDIA_API_KEY=nvapi-..."
 echo ""
-echo "  2) Optional: Configure model (default: poolside/laguna-s-2.1:free):"
+echo "  2) Optional: choose another provider or model (joshu providers, joshu use ...):"
 echo "     Edit $USER_CONFIG_PATH"
 echo ""
 echo "  3) Optional: Install all features (semantic memory, local LLMs):"
@@ -103,5 +98,5 @@ echo "  4) Run tests to verify installation:"
 echo "     pytest -q"
 echo ""
 echo "  5) Start using Joshu:"
-echo "     joshu interactive"
-echo "     joshu \"show disk usage\" -y"
+echo "     joshu"
+echo "     joshu \"why does test_login fail?\""
