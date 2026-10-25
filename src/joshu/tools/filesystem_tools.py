@@ -474,8 +474,14 @@ def write_file_tool(
         # Create parent directories
         resolved.parent.mkdir(parents=True, exist_ok=True)
 
-        # Write the file
-        resolved.write_text(content, encoding=encoding)
+        # Write the bytes as they are: write_text would turn every \n into \r\n
+        # on Windows (and \r\n into \r\r\n). An existing file keeps its line
+        # endings; a new one gets the content's.
+        text = content
+        if not is_new:
+            eol = "\r\n" if b"\r\n" in resolved.read_bytes() else "\n"
+            text = _with_line_endings(content, eol)
+        resolved.write_bytes(text.encode(encoding))
 
         result = {
             "success": True,
