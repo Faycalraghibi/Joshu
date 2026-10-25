@@ -237,8 +237,9 @@ def notebook_edit_tool(
             return {"success": False, "error": f"File not found: {path}"}
         notebook = json.loads(resolved.read_text(encoding="utf-8"))
         message = edit_notebook(notebook, new_source, cell_id, cell_index, cell_type, edit_mode)
-        resolved.write_text(
-            json.dumps(notebook, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
+        # Bytes, so Windows doesn't turn the notebook's \n into \r\n
+        resolved.write_bytes(
+            (json.dumps(notebook, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
         )
         return {
             "success": True,
