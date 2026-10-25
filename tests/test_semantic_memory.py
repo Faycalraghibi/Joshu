@@ -90,6 +90,9 @@ class TestSemanticMemory:
 
         try:
             assert memory.enabled is True
+            # Nothing heavy is loaded until the memory is used
+            assert memory.collection is None and memory.embedding_model is None
+            memory.count()
             assert memory.collection is not None
             assert memory.embedding_model is not None
             assert persist_dir.exists()
