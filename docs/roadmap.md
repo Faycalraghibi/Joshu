@@ -75,8 +75,22 @@ Plan: [plans/2026-10-06-harness-completion.md](plans/2026-10-06-harness-completi
 - Spending limits (done), terminal tests with a scripted model (done),
   plugins (done), managed settings (done).
 
+## Phase 6: Hardening (done)
+
+From an audit of the whole codebase (2026-12): the shell safety check reads
+the programs a command runs (nested shells, separators, git and find
+deletes, inline delete code); permission rules, "always allow" keys and
+read-only commands cover only what they name; Joshu's own keys stay out of
+commands, logs and edited files, and masking covers more formats; memory
+saves ask like edits and `web_fetch` refuses local and private addresses;
+auto mode reviews the whole action; the IDE server's reads need its token;
+`joshu -c` / `-p` work without a subcommand; line endings are kept on write;
+the CLI starts in 0.4 s with `[use]` installed (was 10.8 s); tests no longer
+depend on their order. Details are in the changelog.
+
 ## Later
-- VS Code extension (building on `ide/` and `scripts/build_vscode_companion.py`).
+- VS Code extension, building on `ide/` and `packages/vscode-joshu-companion`
+  (the server isn't started by any command yet: connect it or remove it).
 
 ## Open decisions
 - Which models the benchmark (C) compares.

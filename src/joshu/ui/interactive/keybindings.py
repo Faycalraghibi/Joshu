@@ -118,7 +118,7 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
 
     @kb.add("s-tab")
     def _(event):
-        """Shift+Tab cycles default -> accept edits -> plan."""
+        """Shift+Tab cycles default -> accept edits -> auto -> plan (see cycle_mode)."""
         interactive_mode.cycle_mode()
         interactive_mode.notice = ""
         event.app.invalidate()
