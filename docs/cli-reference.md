@@ -14,34 +14,8 @@ Show practical usage examples:
 joshu examples
 ```
 
-Output shows:
-- Basic command examples
-- File system intelligence examples
-- Code generation examples
-- Interactive mode examples
-
-**Example output**:
-```
-Joshu Usage Examples
-====================
-
-Basic Commands:
-  joshu "list all files"
-  joshu "show disk usage"
-  joshu "what is my IP address"
-
-File System Intelligence:
-  joshu "find large files"
-  joshu "show Python files in current directory"
-  joshu "create backup of config directory"
-
-Code Generation:
-  joshu "generate binary search in Python"
-  joshu "create a REST API with FastAPI"
-
-Interactive Mode:
-  joshu interactive
-```
+It prints sample requests by kind (everyday tasks, files, code, interactive
+mode, safety, configuration).
 
 ---
 
@@ -59,26 +33,8 @@ joshu commands system
 joshu commands network
 ```
 
-**Categories available**:
-- `file` - File system operations
-- `system` - System information and management
-- `network` - Network operations
-- `process` - Process management
-- `text` - Text processing
-
-**Example output**:
-```bash
-$ joshu commands file
-
-File System Commands:
-=====================
-
-List files: joshu "list files"
-Find files: joshu "find files by extension"
-File info: joshu "show file information"
-Directory structure: joshu "show directory tree"
-Backups: joshu "create backup"
-```
+**Categories**: `file`, `system`, `network`, `process`, `security`, `git`,
+`docker`.
 
 ---
 
@@ -113,12 +69,17 @@ task is done, asking before edits and shell commands:
 ```bash
 joshu run "add type hints to src/utils.py and run the tests"
 joshu "list the largest files in this repo"     # same as `joshu run`
+joshu -p "list the TODOs"                       # same as `joshu run -p`
+joshu -c                                        # continue the last conversation here
 ```
+
+Options given without a subcommand go to `interactive` when it takes them all
+and there is no prompt (`joshu -c`, `joshu --resume <id>`), otherwise to `run`.
 
 **Options**:
 - `--provider <name>` - Model provider for this run (see `joshu providers`)
 - `-m, --model <id>` - Model id
-- `--permission-mode <mode>` - `default`, `accept_edits`, `plan` (read-only) or `bypass`
+- `--permission-mode <mode>` - `default`, `accept_edits`, `auto` (a model reviews actions that would ask), `plan` (read-only) or `bypass`
 - `-y, --yes` - Bypass mode: run tools without asking (unsafe commands still ask)
 - `-p, --print` - Headless: print only the final answer
 - `--output-format json` - Print one JSON object (implies `--print`)
@@ -131,6 +92,16 @@ joshu "list the largest files in this repo"     # same as `joshu run`
 - `--max-budget-usd <usd>` - Stop when the session has cost this much
 - `--max-request-tokens <n>` - Stop a request after it has used this many tokens
 - `--background`, `-b` - Run it as a background job in its own worktree and return at once (`joshu jobs`)
+- `--system-prompt <text>` - Replace the system prompt for this run
+- `--append-system-prompt <text>` - Add instructions at the end of the system prompt
+- `--allowed-tools <rules>` - Tools that run without asking, as permission rules (repeatable or comma-separated; Claude Code names such as `Bash(git log:*)` and `Edit` work)
+- `--disallowed-tools <rules>` - Tools that are refused; a bare name isn't offered at all
+- `--add-dir <path>` - Let the file tools work in this directory too (repeatable)
+- `--max-turns <n>` - Stop the request after this many model turns
+- `--mcp-config <file>` - MCP servers from a JSON file (`{"mcpServers": {...}}`, as in `.mcp.json`); repeatable
+- `--settings <json | file>` - Settings for this run only
+- `--session-id <id>` - Id for the new conversation
+- `--fork-session` - With `--resume` / `--continue`: continue in a copy
 - `-i, --interactive` - Start interactive mode instead
 - `-v, --verbose` - Debug logging
 
@@ -269,6 +240,46 @@ See [A2A Server](a2a-server.md).
 
 Manage MCP servers: `joshu mcp list|add|remove|status|connect|disconnect|discover`.
 See [MCP Servers](mcp-servers.md).
+
+---
+
+### skills
+
+Install skills from where they're published, list or remove them:
+
+```bash
+joshu skills add <owner/repo> [--skill <name>] [-g]   # also accepts `npx skills add ...`
+joshu skills list
+joshu skills remove <name>
+```
+
+---
+
+### jobs
+
+Background jobs started with `joshu run --background` or `/background`:
+
+```bash
+joshu jobs                 # list them
+joshu jobs show <id>       # the answer and log
+joshu jobs log <id>        # the log only
+joshu jobs apply <id>      # put the job's work into the working tree
+joshu jobs stop <id>
+joshu jobs approve <id>    # or deny: answer a call that waits for approval
+```
+
+---
+
+### trust
+
+A project's `.joshu/config.yaml` can run commands (hooks, MCP servers), so it
+applies only once the project is trusted:
+
+```bash
+joshu trust [path]         # trust this project (or path)
+joshu trust --list
+joshu trust --remove [path]
+```
 
 ---
 

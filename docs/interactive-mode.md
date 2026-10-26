@@ -53,77 +53,27 @@ joshu --continue          # pick up the last conversation here
   command, e.g. `git status`) this session, or *No, and tell Joshu what to
   do differently*, whose note is passed to the agent.
 
-## Three Modes
+## Modes
 
-### 🤖 Agent Mode
+The line under the input shows the mode. **Shift+Tab** cycles through
+*default → accept edits → auto → plan* (and *bypass* when the session started
+in it); `/permissions <mode>` sets the permission mode and saves it.
 
-**Purpose:** Autonomous task execution
+| Mode | What runs without asking | Switch |
+|---|---|---|
+| default | Reads, searches, read-only commands (`ls`, `git status`, ...) | Shift+Tab, `/permissions default` |
+| accept edits | Also file edits and memory saves (undo with `/rewind`) | Shift+Tab, `/permissions accept_edits` |
+| auto | Edits; other actions that would ask are reviewed by a model against your request | Shift+Tab, `/permissions auto` |
+| plan | Nothing that changes anything: the agent investigates and proposes a plan, then asks whether to carry it out | Shift+Tab, `/plan` |
+| bypass | Everything except commands flagged unsafe, protected files and edits inside `.git` | `--permission-mode bypass` |
 
-**Behavior:**
-1. Generates execution plan
-2. Executes commands safely
-3. Handles errors automatically
-4. Provides execution summary
+Two more conversation modes:
 
-**Example:**
-```
-[AGENT] > create a Flask project with SQLite
+- **Agent** (`/agent`, the default): the agent reads, edits and runs commands
+  to finish the task, within the permission mode above.
+- **Ask** (`/ask`): answers directly from the model, without tools.
 
-🎯 Goal: create a Flask project with SQLite
-📝 Generating execution plan...
-🚀 Executing 4 step(s)...
-
-[Step 1/4] mkdir flask_project
-✅ Completed
-
-...
-
-📊 Summary: 4/4 successful
-```
-
-**Switch to:** `/agent`
-
-### 💬 Ask Mode
-
-**Purpose:** Q&A without execution
-
-**Behavior:**
-- Provides explanations
-- No command generation
-- No system modifications
-
-**Example:**
-```
-[ASK] > how does Docker work?
-
-💬 Docker is a containerization platform...
-[Detailed explanation without commands]
-```
-
-**Switch to:** `/ask`
-
-### 📋 Plan Mode
-
-**Purpose:** Task planning without execution
-
-**Behavior:**
-1. Breaks down goal into steps
-2. Presents numbered list
-3. User executes manually
-
-**Example:**
-```
-[PLAN] > set up CI/CD pipeline
-
-📋 Plan:
-1. Create .github/workflows directory
-2. Create ci.yml workflow file
-3. Configure build steps
-4. Set up deployment
-5. Add environment variables
-```
-
-**Switch to:** `/plan`
+See [Safety](safety.md) for what always asks, whatever the mode.
 
 ## Slash Commands
 
@@ -149,7 +99,7 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 | `/context` | How much of the context window is used: system prompt, tools, conversation |
 | `/cost` | Tokens and cost so far |
 | `/todos` | The agent's current todo list |
-| `/memory` | The agent's saved memories (`/memory forget <name> [user]` deletes one) |
+| `/memory` | The agent's saved memories (`/memory add <text> [--user]` saves one, `/memory forget <name> [user]` deletes one) |
 | `/init [notes]` | Have the agent write or update AGENTS.md |
 
 **Model & mode**
@@ -158,7 +108,7 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 |---|---|
 | `/model [id]` | Show or switch the model for this conversation |
 | `/models [search]` | List the provider's models |
-| `/agent`, `/plan`, `/ask` | Switch mode (Shift+Tab cycles default / accept edits / plan) |
+| `/agent`, `/plan`, `/ask` | Switch mode (Shift+Tab cycles default / accept edits / auto / plan; see Modes) |
 | `/permissions [mode]` | Show or set the permission mode and rules |
 
 **Project**
@@ -182,6 +132,9 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 | `/btw <question>` | A side question, answered from the conversation without tools and not added to it; also while a task runs (type it and press Enter) |
 | `/loop [interval] <prompt>` | Run the prompt now, then again an interval after each run ends (`30s` to `24h`, default `10m`; e.g. `/loop 5m check the CI and fix what broke`). The waiting prompt is interrupted when a run is due, keeping what you typed; the bar shows when the next run is. `/loop` shows it, `/loop stop` ends it. One loop at a time, this session only |
 | `/plugin [install <src> \| marketplace add <src> \| ...]` | Plugins and marketplaces, Joshu or Claude Code format (see [Plugins](plugins.md)); what you install works in the session at once, its MCP servers included |
+| `/background <request>` (`/bg`) | Run a request as a background job in its own worktree, after the terminal closes too (see `joshu jobs`) |
+| `/jobs [show\|log\|apply\|stop\|approve\|deny <id>]` | Background jobs: list them, see one's answer and log, apply its work, stop it, or answer what it waits for |
+| `/team [<name> <message>]` | The agent team: its members and shared tasks, or send a teammate a message |
 | `/mcp` | MCP servers, whether they're connected and how many tools each has |
 | `/search <query>` | Search the web |
 
@@ -297,7 +250,7 @@ See [Keyboard shortcuts](keybindings.md) for the full list. The most used:
 | Shortcut | Action |
 |----------|--------|
 | `Esc` | Interrupt the agent (while it works); clear the input (at the prompt) |
-| `Shift+Tab` | Cycle modes: default → accept edits → plan |
+| `Shift+Tab` | Cycle modes: default → accept edits → auto → plan |
 | `Alt+Enter`, `\` + `Enter` | New line (Shift+Enter after `/terminal-setup`) |
 | `Ctrl+G` | Write the prompt in your editor |
 | `Ctrl+R` | Search input history |
@@ -358,18 +311,10 @@ user config.
 
 ## Multiline Input
 
-Enable multiline mode:
-
-```yaml
-```
-
-**Usage:**
-```
-> def hello():
-...     print("Hello!")
-...     return True
-... [Empty line to execute]
-```
+`Alt+Enter`, or `\` then `Enter`, inserts a new line; `Enter` sends.
+`/terminal-setup` explains how to make `Shift+Enter` insert a new line in your
+terminal. Pasted text keeps its lines. For a long prompt, `Ctrl+G` opens your
+editor.
 
 ## History
 
@@ -464,6 +409,6 @@ Resumed session 7f3a2b1c9d0e (12 messages): set up development environment
 
 ## Next Steps
 
-- **[Commands Reference](commands.md)** — All commands
-- **[Keyboard Shortcuts](keyboard-shortcuts.md)** — Complete shortcuts
-- **[Session Management](sessions.md)** — Advanced session features
+- **[Keyboard shortcuts](keybindings.md)**: every key
+- **[CLI reference](cli-reference.md)**: `joshu run`, sessions and the other commands
+- **[Agent](agent.md)**: tools, permissions, memory and sub-agents
