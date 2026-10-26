@@ -10,8 +10,8 @@ Every command is analyzed for:
 
 - **Destructive Operations**: File deletion, formatting, etc.
 - **Privilege Escalation**: sudo, administrator access
-- **System-Critical Paths**: /, system32, etc.
-- **Dangerous Patterns**: Recursive deletion, wildcards in rm
+- **System-Critical Paths**: `/`, `/etc`, `/usr`, a whole drive (`C:\`)
+- **Dangerous Patterns**: Recursive deletion of the root, home or system folders
 - **Platform-Specific Risks**: Windows vs Unix differences
 
 ### What the check looks at
@@ -67,27 +67,21 @@ Safety reports include a danger level:
 
 ### Automatic Safety Checks
 
-Safety checks happen automatically:
+Every shell command the agent runs is checked first. A flagged command is
+shown in the approval panel with the reasons, and needs an explicit yes in
+every permission mode (bypass included); "don't ask again" isn't offered for
+it, and a run with no one to approve (`joshu run -p`) refuses it:
 
-```bash
-# Safe command - executes normally
-$ joshu "show disk usage"
-✓ Safe command
-Executing: df -h
-
-# Dangerous command - shows warning
-$ joshu "delete all temp files"
-⚠️  WARNING: Destructive operation detected
-Command: rm -rf /tmp/*
-Danger Level: HIGH
-Reasons:
-  - Destructive operation: may delete files permanently
-  - Uses wildcard (*) which could match unintended files
-
-Suggested alternative: Delete specific files only: rm /tmp/specific_file
-
-Execute anyway? [y/N]:
 ```
+● Bash(rm -rf build)
+  ⚠ Command includes potentially destructive operation: rm
+  Do you want to run this command?
+  ❯ 1. Yes
+    2. No, and tell Joshu what to do differently
+```
+
+The danger level (below) is shown with the warning; every level above LOW
+asks the same way.
 
 ### Sandbox Mode
 
@@ -216,8 +210,8 @@ report = assess_command_safety("rm file.txt")
 # SafetyReport(
 #     safe=False,
 #     danger_level="MEDIUM",
-#     reasons=["Destructive operation: may delete files"],
-#     suggested_alternative="Move to trash: mv file.txt ~/.trash/"
+#     reasons=["Command includes potentially destructive operation: rm"],
+#     suggested_alternative="rm -i *.tmp  # Delete files interactively"
 # )
 ```
 
@@ -229,81 +223,33 @@ report = assess_command_safety("rm -rf /")
 # SafetyReport(
 #     safe=False,
 #     danger_level="CRITICAL",
-#     reasons=["DANGER: This command will delete your entire system"],
-#     suggested_alternative="Delete files interactively: rm -i"
+#     reasons=["Command includes potentially destructive operation: rm",
+#              "DANGER: This command will delete your entire system", ...],
+#     suggested_alternative="rm -i *.tmp  # Delete files interactively"
 # )
 ```
 
 ## Platform-Specific Detection
 
-Safety rules adapt to your operating system:
+Destructive programs are flagged on every platform (see What the check looks
+at). Drive- and system-wide patterns depend on the OS and set the danger
+level:
 
-### Unix/Linux
+| Command | OS | Level |
+|---|---|---|
+| `rm -rf /`, `rm -rf /*`, `sudo rm -rf /` | Unix | CRITICAL |
+| `rm -rf /<anything>` (e.g. `/home`, `/tmp/x`) | Unix | CRITICAL (the pattern matches any `rm -rf` of an absolute path) |
+| `rm -r /home`, `rm -rf /etc`, `/usr/bin`, `/var` | Unix | HIGH |
+| `rm file.txt`, `rm -rf *` | any | MEDIUM |
+| `sudo <command>` | Unix | MEDIUM (privilege escalation; not flagged on Windows) |
+| `del /s /q C:\`, `rd /s /q C:\Windows`, `format C:` | Windows | CRITICAL |
+| `del /s C:\Windows`, `del /s "C:\Program Files"` | Windows | HIGH |
+| `del /s /q *.*` | Windows | MEDIUM |
+| `git reset --hard`, `git clean -f`, `curl ... \| sh`, ... | any | MEDIUM |
 
-```python
-# Detects Unix-specific dangers
-assess_command_safety("sudo rm -rf /")  # CRITICAL
-assess_command_safety("rm -rf /home")    # HIGH
-assess_command_safety("chmod 777 /")     # HIGH
-```
-
-### Windows
-
-```python
-# Detects Windows-specific dangers
-assess_command_safety("del /s /q C:\\")  # CRITICAL
-assess_command_safety("format C:")       # CRITICAL
-assess_command_safety("rd /s /q C:\\")   # CRITICAL
-```
-
-## Dangerous Patterns
-
-### Root/Drive Deletion
-
-**Unix**:
-```bash
-rm -rf /              # CRITICAL
-rm -rf /*             # CRITICAL
-rm -r /home           # HIGH
-```
-
-**Windows**:
-```bash
-del /s /q C:\         # CRITICAL
-format C:             # CRITICAL
-rd /s /q C:\Windows   # HIGH
-```
-
-### Sudo/Elevation
-
-```bash
-sudo rm file.txt      # MEDIUM (privilege escalation)
-sudo apt remove pkg   # MEDIUM
-```
-
-Sudo on Windows is not flagged (not a recognized pattern).
-
-### Wildcards in Destructive Commands
-
-```bash
-rm -rf *              # HIGH (wildcard deletion)
-del /s /q *.*         # HIGH
-```
-
-### System Directory Access
-
-**Unix**:
-```bash
-rm -rf /etc           # HIGH
-rm -rf /usr/bin       # HIGH
-rm -rf /var           # HIGH
-```
-
-**Windows**:
-```bash
-del /s C:\Windows     # HIGH
-del /s C:\Program Files # HIGH
-```
+Not flagged: permission changes such as `chmod 777 /` or `chown`, and writes
+through redirection (`> file`). Those still ask in default mode like any
+shell command, but in bypass mode they run.
 
 ## Configuration
 
@@ -329,8 +275,6 @@ Safety reports often include safer alternatives:
 |-------------------|----------------------|
 | `rm -rf /` | Delete files interactively: `rm -i` |
 | `del /s /q C:\` | Delete specific files only: `del *.tmp` |
-| `chmod 777 /` | Set specific directory permissions |
-| `sudo rm file` | Check file permissions first |
 
 ## Best Practices
 
@@ -364,70 +308,44 @@ def assess_with_custom_rules(command: str) -> SafetyReport:
 
 ### Allowlists
 
-For automation, you might allowlist specific patterns:
-
-```python
-SAFE_PATTERNS = [
-    r"^ls\b",
-    r"^pwd\b",
-    r"^echo\b"
-]
-
-import re
-
-def is_allowlisted(command: str) -> bool:
-    return any(re.match(pattern, command) for pattern in SAFE_PATTERNS)
-
-if is_allowlisted("ls -la"):
-    # Skip safety check
-    execute(command)
-```
+To let commands run without asking, use permission rules rather than code:
+`permissions: {allow: ["run_shell_command(npm test*)"]}` in the config, or
+`--allowed-tools` on `joshu run`. A chained command is allowed only when every
+part matches a rule, and a flagged command still asks. See
+[Agent](agent.md#permissions).
 
 ## Limitations
 
-### What Safety Detects
+### What the check detects
 
-✅ Common destructive commands
-✅ System-critical path access
-✅ Privilege escalation
-✅ Dangerous flag combinations
-✅ Wildcard risks
+- Destructive programs, in every part of a command and in commands given to
+  another shell (`bash -c`, `cmd /c`, `powershell -Command`)
+- Git commands that lose work, `find -delete`, inline code that deletes files
+- Downloaded code run by a shell
+- Root, home, system-folder and whole-drive deletions (danger level)
+- `sudo`
 
-### What Safety Doesn't Detect
+### What it doesn't detect
 
-❌ Application-specific dangerous operations
-❌ Commands that modify data through APIs
-❌ Complex shell scripts (only checks top-level command)
-❌ Malicious code in script files
-❌ Resource exhaustion (fork bombs, etc.)
+- What a script file does (`python cleanup.py`, `./deploy.sh`): only the
+  command line is checked. Use the OS sandbox (`shell_sandbox`) to limit
+  what commands can reach.
+- Changes through an API or a tool's own subcommands (`kubectl delete`,
+  `terraform destroy`, `aws s3 rm`): add deny rules for those.
+- Permission changes (`chmod`, `chown`) and overwriting through redirection.
+- Resource exhaustion other than the classic fork bomb.
+
+The parts of a command are split before quotes are read, so a separator inside
+quotes (`echo "a; rm b"`) makes the check stricter, not looser.
 
 ## Troubleshooting
 
-### False Positives
+### A command is flagged that you want to run
 
-Sometimes safe commands are flagged:
-
-```bash
-# Flagged as dangerous (rm command)
-$ rm ~/old_backups/temp.txt
-
-# Override: Use full path
-$ rm /home/user/old_backups/temp.txt
-```
-
-### Bypassing Safety (Not Recommended)
-
-For scripts/automation only:
-
-```python
-# Disable safety for specific command
-from joshu.tools.shell import run_command
-
-# WARNING: Skips ALL safety checks
-exit_code, stdout, stderr = run_command("rm file.txt")
-```
-
-**Never bypass safety for user-input commands!**
+Approve it at the prompt; flagged commands can't be "always allowed", so you
+are asked each time. In a headless run (`joshu run -p`) a flagged command is
+refused; run it yourself, or have the agent use `delete_file` to remove a file
+in the project (asked like an edit, undoable with `/rewind`).
 
 ## Related Documentation
 

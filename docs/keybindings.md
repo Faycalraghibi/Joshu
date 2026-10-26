@@ -9,11 +9,11 @@ Press `?` on an empty prompt to see these in the terminal.
 | `Enter` | Send |
 | `Alt+Enter`, `\` then `Enter` | New line (`Shift+Enter` after `/terminal-setup`) |
 | `Tab` | Complete a `/command` or `@file` |
-| `Up` / `Down` | Previous / next input |
+| `Up` / `Down` | Previous / next input; `Down` on an empty prompt opens the background shells viewer (`Enter` shows one's output, `k` stops it) |
 | `Ctrl+R` | Search input history (`Enter` to pick, `Ctrl+G` or `Esc` to cancel) |
 | `Ctrl+G` | Write the prompt in your editor (`$VISUAL`, `$EDITOR`, Notepad on Windows) |
 | `Alt+V` | Attach the image in the clipboard (also `/paste`) |
-| `Shift+Tab` | Cycle modes: default → accept edits → plan |
+| `Shift+Tab` | Cycle modes: default → accept edits → auto → plan |
 | `Esc` | Close the menu, or clear the input |
 | `Esc` `Esc` | On an empty prompt: go back to an earlier request (rewind menu) |
 | `Ctrl+O` | Show the last request's tool output in full (output cut to a few lines is marked "ctrl+o to expand") |
@@ -27,8 +27,10 @@ Press `?` on an empty prompt to see these in the terminal.
 | Key | Action |
 |-----|--------|
 | `Esc`, `Ctrl+C` | Stop the current request |
+| `Ctrl+B` | Move the running shell command to the background |
+| `Enter` | Queue what you typed for when the task ends (`/btw ...` is answered at once) |
 | `Ctrl+O` | Show tool output in full from now on (press again to fold it) |
-| typing | Kept and put in the prompt when the agent finishes |
+| typing | Edits the input box under the working line (`←`/`→`, `Home`/`End`, `Ctrl+U`) |
 
 When a request runs 20 seconds or more, you get a desktop notification (in
 iTerm2, WezTerm, Ghostty and kitty) or the terminal bell when it finishes or

@@ -136,5 +136,5 @@ See [Models & Providers](models-and-providers.md).
 ## Next Steps
 
 - **[Interactive Mode Guide](interactive-mode.md)** — Deep dive into interactive features
-- **[Commands Reference](commands.md)** — Complete command list
+- **[CLI reference](cli-reference.md)** — Complete command list
 - **[Configuration](configuration.md)** — Advanced configuration options
