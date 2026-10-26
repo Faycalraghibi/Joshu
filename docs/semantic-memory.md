@@ -302,6 +302,6 @@ Semantic memories are automatically included in context via:
 
 ## Next Steps
 
-- **[Session Management](sessions.md)** — Managing conversation sessions
+- **[Interactive mode](interactive-mode.md)** — Sessions and `/resume`
 - **[Configuration](configuration.md)** — Advanced configuration
-- **[API Reference](api-reference.md)** — Python API for semantic memory
+- **[Python SDK](sdk.md)** — Using Joshu from Python

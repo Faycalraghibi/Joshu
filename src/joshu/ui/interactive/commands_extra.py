@@ -39,7 +39,7 @@ SHORTCUTS_ROWS = [
     ("/", "commands"),
     ("@", "attach a file or image"),
     ("esc", "interrupt the agent / clear input"),
-    ("shift+tab", "cycle modes: default, accept edits, plan"),
+    ("shift+tab", "cycle modes: default, accept edits, auto, plan"),
     ("tab", "complete"),
     ("ctrl+r", "search history"),
     ("ctrl+c", "clear input (twice to exit)"),
