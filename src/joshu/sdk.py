@@ -41,6 +41,12 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Unio
 
 Event = Dict[str, Any]
 EventHandler = Callable[[Event], None]
+
+
+class StreamClosed(KeyboardInterrupt):
+    """Raised in the request's thread when its `stream()` was closed early."""
+
+
 ToolFilter = Callable[[str, Dict[str, Any]], bool]
 
 
@@ -257,7 +263,16 @@ class Session:
         """Run one request, yielding events as they happen (ends with the result)."""
         events: "queue.Queue[Optional[Event]]" = queue.Queue()
         failure: List[BaseException] = []
-        self._handlers.append(events.put)
+        closed = threading.Event()
+
+        def handler(event: Event) -> None:
+            # The consumer stopped reading: end the request at its next event
+            # (like Ctrl+C, which leaves the conversation usable)
+            if closed.is_set():
+                raise StreamClosed()
+            events.put(event)
+
+        self._handlers.append(handler)
 
         def worker() -> None:
             try:
@@ -269,16 +284,20 @@ class Session:
 
         thread = threading.Thread(target=worker, name="joshu-session", daemon=True)
         thread.start()
+        finished = False
         try:
             while True:
                 event = events.get()
                 if event is None:
+                    finished = True
                     break
                 yield event
         finally:
-            thread.join()
-            self._handlers.remove(events.put)
-        if failure:
+            if not finished:
+                closed.set()
+            thread.join(None if finished else 5)
+            self._handlers.remove(handler)
+        if failure and not isinstance(failure[0], StreamClosed):
             raise failure[0]
 
     def close(self) -> None:

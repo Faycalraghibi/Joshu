@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 
 from joshu.mcp.exceptions import MCPConfigurationError, MCPConnectionError
 from joshu.mcp.schemas import MCPServerConfig, TransportType
@@ -102,7 +102,7 @@ class MCPServerRegistry:
 
         # Disconnect if connected
         if name in self._transports:
-            asyncio.create_task(self._disconnect_server(name))
+            _keep(asyncio.create_task(self._disconnect_server(name)))
 
         del self._servers[name]
         logger.info(f"Removed MCP server: {name}")
@@ -300,10 +300,20 @@ class MCPServerRegistry:
 
     def clear(self) -> None:
         """Clear all servers (for testing)."""
-        asyncio.create_task(self.disconnect_all())
+        _keep(asyncio.create_task(self.disconnect_all()))
         self._servers.clear()
         self._transports.clear()
         logger.info("Cleared MCP server registry")
+
+
+# Tasks started from sync code: asyncio keeps only weak references, so an
+# unreferenced task can be garbage-collected before it finishes
+_background_tasks: Set["asyncio.Task[Any]"] = set()
+
+
+def _keep(task: "asyncio.Task[Any]") -> None:
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
 
 
 # Global registry instance

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
@@ -394,6 +395,7 @@ class FallbackChatClient:
         if not clients:
             raise ValueError("FallbackChatClient needs at least one client")
         self.clients = list(clients)
+        self._order_lock = threading.Lock()
 
     @property
     def model(self) -> str:
@@ -429,7 +431,9 @@ class FallbackChatClient:
             if on_text:
                 on_text(delta)
 
-        for index, client in enumerate(self.clients):
+        with self._order_lock:
+            clients = list(self.clients)
+        for index, client in enumerate(clients):
             try:
                 turn = client.complete(
                     messages,
@@ -449,7 +453,11 @@ class FallbackChatClient:
                 failures.append(str(e))
                 continue
             if index:
-                self.clients.insert(0, self.clients.pop(index))
+                # Parallel sub-agents share this client: reorder under the lock
+                with self._order_lock:
+                    if client in self.clients:
+                        self.clients.remove(client)
+                        self.clients.insert(0, client)
             return turn
 
         raise LLMError(
