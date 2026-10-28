@@ -324,6 +324,19 @@ def _tool_failed(output: Any) -> bool:
     return isinstance(data, dict) and data.get("success") is False
 
 
+class _NoWait:
+    """`with` over an executor that leaves shutting it down to the caller."""
+
+    def __init__(self, pool: Any) -> None:
+        self.pool = pool
+
+    def __enter__(self) -> Any:
+        return self.pool
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+
 @dataclass
 class AgentResponse:
     text: str
@@ -1045,10 +1058,9 @@ class Agent:
         runnable = [p for p in prepared if not isinstance(p, str)]
         self.events.on_parallel_start(len(runnable))
         answered = 0
+        pool = ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_TOOLS, len(runnable) or 1))
         try:
-            with ThreadPoolExecutor(
-                max_workers=min(MAX_PARALLEL_TOOLS, len(runnable) or 1)
-            ) as pool:
+            with _NoWait(pool):
                 # Each in a copy of this context (an editing sub-agent's workspace root)
                 futures = {
                     id(p): pool.submit(contextvars.copy_context().run, self._timed_invoke, p)
@@ -1067,11 +1079,15 @@ class Agent:
                     )
                     answered += 1
         except KeyboardInterrupt:
+            # Return at once: the calls still running are dropped (their
+            # threads end on their own), not waited for
+            pool.shutdown(wait=False, cancel_futures=True)
             for call in calls[answered:]:
                 self.messages.append(
                     {"role": "tool", "tool_call_id": call.id, "content": "Interrupted by user."}
                 )
             raise
+        pool.shutdown(wait=True)
 
     def _complete(self, max_tokens: int) -> Tuple[AssistantTurn, int]:
         """
@@ -2290,15 +2306,21 @@ class Agent:
         """Auto mode: ask a model whether this action may run (joshu.core.auto_mode)."""
         from joshu.core.auto_mode import review_action
 
-        if self._auto_client is None:
-            model = str(get_config_manager().get("auto_mode_model", "") or "")
-            try:
-                self._auto_client = create_chat_client(model) if model else self.client
-            except LLMError as e:
-                logger.warning(f"auto_mode_model unusable ({e}); reviewing with the main model")
-                self._auto_client = self.client
+        with self._usage_lock:  # parallel calls may review at the same time
+            if self._auto_client is None:
+                model = str(get_config_manager().get("auto_mode_model", "") or "")
+                try:
+                    self._auto_client = create_chat_client(model) if model else self.client
+                except LLMError as e:
+                    logger.warning(f"auto_mode_model unusable ({e}); reviewing with the main model")
+                    self._auto_client = self.client
         return review_action(
-            self._auto_client, self._request_text, tool_name, arguments, str(self.cwd)
+            self._auto_client,
+            self._request_text,
+            tool_name,
+            arguments,
+            str(self.cwd),
+            on_usage=self._add_cost,
         )
 
     def _make_exit_plan_tool(self) -> ToolSpec:

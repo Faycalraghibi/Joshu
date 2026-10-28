@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,12 @@ class Review:
 
 
 def review_action(
-    client: Any, request: str, tool_name: str, arguments: Dict[str, Any], cwd: str = ""
+    client: Any,
+    request: str,
+    tool_name: str,
+    arguments: Dict[str, Any],
+    cwd: str = "",
+    on_usage: Optional[Callable[[Dict[str, int]], None]] = None,
 ) -> Optional[Review]:
     """
     Ask `client` whether the action may run. None when the review itself
@@ -75,6 +80,8 @@ def review_action(
     except Exception as e:  # a failed review must not run the action
         logger.warning(f"Auto mode review failed: {e}")
         return None
+    if on_usage is not None and getattr(turn, "usage", None):
+        on_usage(turn.usage)  # counted in the session's usage and cost
     return parse_review(getattr(turn, "content", "") or "")
 
 

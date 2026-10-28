@@ -501,10 +501,17 @@ class LSPManager:
 
 
 _manager: Optional[LSPManager] = None
+_manager_lock = threading.Lock()
 
 
 def get_lsp_manager(root: Optional[Path] = None) -> LSPManager:
     """The session's manager (created on first use for the working directory)."""
+    global _manager
+    with _manager_lock:
+        return _get_or_create(root)
+
+
+def _get_or_create(root: Optional[Path]) -> LSPManager:
     global _manager
     if _manager is None:
         try:
