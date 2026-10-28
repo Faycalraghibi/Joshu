@@ -10,6 +10,7 @@ are not tracked.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -36,13 +37,20 @@ class CheckpointStore:
     def __init__(self) -> None:
         self.checkpoints: List[Checkpoint] = []
         self._pending: Optional[Checkpoint] = None
+        # Sub-agents, teammates and background editors snapshot from their threads
+        self._lock = threading.RLock()
 
     def begin(self, prompt: str, request: int = 0) -> None:
         """Start the checkpoint for a new request (kept only if something is edited)."""
-        self._pending = Checkpoint(prompt=prompt, request=request)
+        with self._lock:
+            self._pending = Checkpoint(prompt=prompt, request=request)
 
     def snapshot(self, path: Path) -> None:
         """Record a file's current state before it is changed (once per request)."""
+        with self._lock:
+            self._snapshot(path)
+
+    def _snapshot(self, path: Path) -> None:
         if self._pending is None:
             self.begin("")
         checkpoint = self._pending
@@ -62,6 +70,10 @@ class CheckpointStore:
 
     def undo_since(self, request: int) -> List[Checkpoint]:
         """Undo every checkpoint of request number `request` or later, newest first."""
+        with self._lock:
+            return self._undo_since(request)
+
+    def _undo_since(self, request: int) -> List[Checkpoint]:
         undone = []
         while self.checkpoints and self.checkpoints[-1].request >= request:
             checkpoint = self.undo()
@@ -76,6 +88,10 @@ class CheckpointStore:
         Returns:
             The undone checkpoint, or None when there is nothing to undo.
         """
+        with self._lock:
+            return self._undo()
+
+    def _undo(self) -> Optional[Checkpoint]:
         if not self.checkpoints:
             return None
 

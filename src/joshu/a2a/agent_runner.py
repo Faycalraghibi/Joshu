@@ -132,14 +132,10 @@ class AgentTaskRunner:
 
     def _run_agent(self) -> None:
         try:
-            from joshu.tools.filesystem_tools import set_workspace_root
-            from joshu.tools.shell_tool import get_shell_config
-
             cwd = Path(self.settings.target_directory).resolve()
-            # File and shell tools resolve paths from process-wide settings,
-            # so a server handles one target directory at a time
-            set_workspace_root(cwd)
-            get_shell_config().working_directory = str(cwd)
+            # The agent's workspace is set for its own thread (a context
+            # variable the file and shell tools read), so tasks with different
+            # target directories can run at the same time
 
             from joshu.mcp.startup import load_mcp_tools
 
@@ -152,6 +148,7 @@ class AgentTaskRunner:
                 events=_RunnerEvents(self),
                 system_prompt=self.settings.system_prompt,
                 cwd=cwd,
+                workspace=cwd,
                 tool_names=None if self.settings.tools_enabled else [],
             )
             response: AgentResponse = agent.run(self.prompt)
