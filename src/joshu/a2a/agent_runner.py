@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -29,6 +30,9 @@ from joshu.core.permissions import (
 )
 
 # A2A approval modes -> permission modes
+# Seconds a task waits for a client to answer an approval before refusing it
+APPROVAL_TIMEOUT = 1800.0
+
 APPROVAL_MODES = {
     "safe_only": PermissionMode.DEFAULT,
     "default": PermissionMode.DEFAULT,
@@ -168,8 +172,14 @@ class AgentTaskRunner:
         pending = _PendingApproval(request)
         self._pending[call_id] = pending
         self._emit(("confirm", call_id, request))
-        pending.answered.wait()
-        del self._pending[call_id]
+        # A client that never answers (or a cancelled task) must not hold the
+        # task's thread forever
+        deadline = time.monotonic() + APPROVAL_TIMEOUT
+        while not pending.answered.wait(min(1.0, APPROVAL_TIMEOUT)):
+            if self.cancelled.is_set() or time.monotonic() >= deadline:
+                self._pending.pop(call_id, None)
+                return ApprovalChoice.NO
+        self._pending.pop(call_id, None)
         return pending.choice
 
     def check_cancelled(self) -> None:
