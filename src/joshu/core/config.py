@@ -481,7 +481,7 @@ class ConfigManager:
             if not self.config_path.exists():
                 self.save_config()
                 return True
-            with open(self.config_path, "r") as f:
+            with open(self.config_path, "r", encoding="utf-8") as f:
                 config_data = yaml.safe_load(f) or {}
             self.config = JoshuConfig.from_dict(config_data)
             logger.info(f"Configuration loaded from {self.config_path}")
@@ -501,8 +501,8 @@ class ConfigManager:
         try:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
             data = self._user_data if self.layered else self.config.to_dict()
-            with open(self.config_path, "w") as f:
-                yaml.dump(data, f, default_flow_style=False, sort_keys=False)
+            with open(self.config_path, "w", encoding="utf-8") as f:
+                yaml.dump(data, f, default_flow_style=False, sort_keys=False, allow_unicode=True)
             logger.info(f"Configuration saved to {self.config_path}")
             return True
         except Exception as e:
