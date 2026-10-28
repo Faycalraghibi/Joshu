@@ -28,11 +28,14 @@ from joshu.core.config import get_config_manager
 from joshu.core.costs import CostTracker, request_cost
 from joshu.core.images import build_user_content, message_text
 from joshu.core.llm_client import (
+    NOTE_KEY,
     AssistantTurn,
     ChatClient,
     LLMError,
     ToolCall,
     create_chat_client,
+    is_context_overflow,
+    note_message,
 )
 from joshu.core.permissions import (
     EDIT_TOOLS,
@@ -174,18 +177,40 @@ STILL_BROKEN_AFTER = 2  # edits in a row leaving the same file broken
 THINK_HARD = re.compile(r"\b(ultrathink|megathink|think\s+(?:really\s+)?hard(?:er)?)\b", re.I)
 
 
+def _without_code_blocks(text: str) -> str:
+    """The text outside fenced code blocks (an answer can show tool-call syntax in one)."""
+    return re.sub(r"```.*?(```|$)", "", text, flags=re.S)
+
+
+def _only_announces(text: str) -> bool:
+    """
+    The whole reply is an announced next step ("Let me read the tests.", "I'll
+    check the config:"): one short sentence, or ending in ':' or '...'. An
+    explanation that also says "I will ..." is an answer.
+    """
+    text = text.strip()
+    if len(text) >= 600 or not ANNOUNCED_STEP.search(text[-300:]):
+        return False
+    if text.endswith((":", "...", "\u2026")):
+        return True
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    return len(sentences) <= 1
+
+
 def looks_cut_off(text: str) -> bool:
     """
     A reply that stops mid-way: an open code fence, a last line with an
     unclosed bracket, or a last word followed by ':' or ','. Seen when a
     stream ends early ("... B.end (1.1") with finish_reason "stop".
+    Brackets inside `inline code` and frowning faces don't count.
     """
     text = text.rstrip()
     if not text:
         return False
     if text.count("```") % 2:
         return True
-    last = text.splitlines()[-1]
+    last = re.sub(r"`[^`]*`", "", text.splitlines()[-1])
+    last = re.sub(r"[:;=]-?[(\[]", "", last)
     if last.count("(") > last.count(")") or last.count("[") > last.count("]"):
         return True
     return text[-1] in ",:" and not last.lstrip().startswith(("#", "|", "-", "*"))
@@ -272,14 +297,14 @@ def malformed_reply(
 ) -> Optional[str]:
     """The note that sends a broken final reply back to the model, or None."""
     text = (content or "").strip()
-    if TOOL_MARKUP.search(text):
+    if TOOL_MARKUP.search(_without_code_blocks(text)):
         return TOOL_AS_TEXT_NOTE
     if last_tool_failed and len(text) < 80:
         return AFTER_FAILURE_NOTE
     if not text:
         return EMPTY_REPLY_NOTE
     # "Let me read the files..." as the whole answer, before doing anything
-    if not changed_anything and len(text) < 600 and ANNOUNCED_STEP.search(text[-300:]):
+    if not changed_anything and _only_announces(text):
         return ANNOUNCED_STEP_NOTE
     if looks_cut_off(text):
         return CUT_OFF_NOTE
@@ -288,7 +313,9 @@ def malformed_reply(
 
 def _tool_failed(output: Any) -> bool:
     text = str(output or "").lstrip()
-    if text.startswith("Error"):
+    # The tools' error forms ("Error: ...", "Error executing ..."), not any
+    # output that starts with the word
+    if re.match(r"Error(?::| executing| parsing)|Permission denied", text):
         return True
     try:
         data = json.loads(text)
@@ -456,7 +483,12 @@ class Agent:
             if max_request_tokens is not None
             else config.get("max_request_tokens", 0) or 0
         )
-        self.temperature = temperature if temperature is not None else 0.2
+        configured = config.get("temperature")
+        self.temperature = (
+            temperature
+            if temperature is not None
+            else (float(configured) if configured is not None else 0.2)
+        )
         self.context_window = (
             context_window
             or getattr(self.client, "context_window", None)
@@ -636,7 +668,9 @@ class Agent:
             (tokens before, tokens after), or None when there was nothing to compact.
         """
         before = estimate_tokens(self.messages)
-        compacted = compact_messages(self.messages, self.client, keep_recent=1, focus=focus)
+        compacted = compact_messages(
+            self.messages, self.client, keep_recent=1, focus=focus, on_usage=self._add_cost
+        )
         if compacted is self.messages:
             return None
         self.messages = compacted
@@ -652,8 +686,8 @@ class Agent:
 
     @staticmethod
     def _is_request(message: Dict[str, Any]) -> bool:
-        if message.get("role") != "user":
-            return False
+        if message.get("role") != "user" or message.get(NOTE_KEY):
+            return False  # a note from the harness, not something the user asked
         return not message_text(message.get("content")).startswith(SUMMARY_PREFIX)
 
     def reset(self) -> None:
@@ -670,6 +704,13 @@ class Agent:
         self.checkpoints = CheckpointStore()
         self._pending_notes = []
         self._request_count = 0
+        # Nothing from the old conversation leaks into the new one
+        self.background_tasks = {}
+        self.team = None
+        self.trace = []
+        self._loaded_tools = set()
+        self._broken_edits = {}
+        self._verify_off = False
 
     def tool_specs(self) -> List[ToolSpec]:
         """Tools offered to the model (deferred tools only once loaded)."""
@@ -843,7 +884,7 @@ class Agent:
             self._maybe_compact()
             finished = self._finished_background_tasks() + self._team_messages()
             if finished:
-                self.messages.append({"role": "user", "content": "\n\n".join(finished)})
+                self.messages.append(note_message("\n\n".join(finished)))
 
             self.events.on_model_start()
             started = time.monotonic()
@@ -858,10 +899,7 @@ class Agent:
                 tool_calls=len(turn.tool_calls),
                 finish_reason=turn.finish_reason,
             )
-            self._add_usage(turn.usage)
-            self.cost.add(
-                request_cost(turn.usage, getattr(self.client, "model", ""), self._pricing)
-            )
+            self._add_cost(turn.usage)
             self.messages.append(turn.to_message_dict())
             self.events.on_turn_end(turn)
 
@@ -874,9 +912,7 @@ class Agent:
                 # thinking): this is not an answer. Raise the limit and go on.
                 length_continues += 1
                 logger.info(f"Response cut off at {max_tokens} output tokens; continuing")
-                self.messages.append(
-                    {"role": "user", "content": LENGTH_NOTE.format(limit=max_tokens)}
-                )
+                self.messages.append(note_message(LENGTH_NOTE.format(limit=max_tokens)))
                 max_tokens = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
                 continue
 
@@ -891,28 +927,28 @@ class Agent:
                 if note is not None and malformed_retries < MAX_MALFORMED_RETRIES:
                     malformed_retries += 1
                     logger.info("Final reply looks broken; sending it back")
-                    self.messages.append({"role": "user", "content": note})
+                    self.messages.append(note_message(note))
                     continue
                 reason = self._stop_hook_reason(prompt, turn.content, stop_continues)
                 if reason is not None:
                     # A stop hook sent the agent back to work
                     stop_continues += 1
-                    self.messages.append({"role": "user", "content": f"[Stop hook] {reason}"})
+                    self.messages.append(note_message(f"[Stop hook] {reason}"))
                     continue
                 if self._untested_edits and verify_rounds < MAX_VERIFY_ROUNDS:
                     failure = self._verify()
                     if failure is not None:
                         verify_rounds += 1
-                        self.messages.append({"role": "user", "content": failure})
+                        self.messages.append(note_message(failure))
                         continue
                 running = self.background_running()
                 if running and not told_still_running:
                     told_still_running = True
-                    self.messages.append({"role": "user", "content": still_running_note(running)})
+                    self.messages.append(note_message(still_running_note(running)))
                     continue
                 if self.self_review and self._changed_this_request and not reviewed:
                     reviewed = True
-                    self.messages.append({"role": "user", "content": SELF_REVIEW_NOTE})
+                    self.messages.append(note_message(SELF_REVIEW_NOTE))
                     continue
                 return AgentResponse(
                     text=turn.content,
@@ -1057,6 +1093,14 @@ class Agent:
         try:
             return self.client.complete(self.messages, max_tokens=max_tokens, **request), max_tokens
         except LLMError as e:
+            # Longer than the model's context (the token estimate is rough):
+            # summarize the conversation and try once more
+            if is_context_overflow(e) and self._compact_after_overflow():
+                logger.info(f"Context overflow ({e}); compacted and retrying")
+                return (
+                    self.client.complete(self.messages, max_tokens=max_tokens, **request),
+                    max_tokens,
+                )
             if max_tokens <= self.max_tokens or e.unavailable:
                 raise
             logger.info(f"Output limit {max_tokens} refused ({e}); using {self.max_tokens}")
@@ -1401,10 +1445,41 @@ class Agent:
             return
         if self._pre_compress_blocked("summarize", tokens):
             return
-        compacted = compact_messages(self.messages, self.client)
-        if compacted is not self.messages:
-            self.messages = compacted
-            self.events.on_compact(tokens, estimate_tokens(compacted))
+        self._summarize(tokens)
+
+    def _summarize(self, tokens: int) -> bool:
+        """
+        Replace older turns with a summary. A failed summary call leaves the
+        conversation as it is (the request goes on) instead of ending it.
+        """
+        try:
+            compacted = compact_messages(self.messages, self.client, on_usage=self._add_cost)
+        except Exception as e:
+            logger.warning(f"Summarizing the conversation failed, kept it as is: {e}")
+            return False
+        if compacted is self.messages:
+            return False
+        self.messages = compacted
+        self.events.on_compact(tokens, estimate_tokens(compacted))
+        return True
+
+    def _compact_after_overflow(self) -> bool:
+        """After the provider said the request is too long: clear old results, then summarize."""
+        from joshu.core.context_editing import clear_old_tool_results
+
+        tokens = estimate_tokens(self.messages)
+        cleared, count, freed = clear_old_tool_results(self.messages)
+        if count:
+            self.messages = cleared
+            self.events.on_context_cleared(count, freed)
+        return self._summarize(tokens) or bool(count)
+
+    def _add_cost(self, usage: Dict[str, int]) -> None:
+        """Usage and cost of a call made for the agent (summary, review), not a turn."""
+        self._add_usage(usage)
+        cost = request_cost(usage, getattr(self.client, "model", ""), self._pricing)
+        with self._usage_lock:
+            self.cost.add(cost)
 
     def _pre_compress_blocked(self, kind: str, tokens: int) -> bool:
         """Run pre_compress hooks; True when one blocks the clearing/summary."""
@@ -1542,9 +1617,7 @@ class Agent:
         else:
             text = tool.function(description=label, prompt=task, agent=name)
         if not text.startswith("Error:"):
-            self.messages.append(
-                {"role": "user", "content": f"[I ran the {name} sub-agent on: {task}]"}
-            )
+            self.messages.append(note_message(f"[I ran the {name} sub-agent on: {task}]"))
             self.messages.append(
                 {"role": "assistant", "content": f"The {name} sub-agent answered:\n\n{text}"}
             )
