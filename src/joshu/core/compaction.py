@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from joshu.core.images import IMAGE_TOKEN_ESTIMATE, image_count, message_text
-from joshu.core.llm_client import ChatClient
+from joshu.core.llm_client import NOTE_KEY, ChatClient
 
 logger = logging.getLogger(__name__)
 
 SUMMARY_PREFIX = "[Summary of the earlier conversation]\n"
+# About 60,000 tokens: the transcript sent for summarizing is cut to this
+MAX_TRANSCRIPT_CHARS = 240_000
 
 SUMMARY_INSTRUCTIONS = """Summarize the conversation below so the work can continue without it.
 Keep: the user's goals and constraints, decisions made, files read or changed (with paths), commands run and their important results, errors still open, and what remains to do.
@@ -46,7 +48,13 @@ def find_split_index(messages: List[Dict[str, Any]], keep_recent: int) -> int:
     user turns, or 0 if there is nothing worth compacting. messages[0] is the
     system prompt and is never part of the compacted range.
     """
-    user_indices = [i for i, m in enumerate(messages) if i > 0 and m.get("role") == "user"]
+    # The user's requests, not the harness's notes (cutting at a note could
+    # keep only a nudge as the recent turns)
+    user_indices = [
+        i
+        for i, m in enumerate(messages)
+        if i > 0 and m.get("role") == "user" and not m.get(NOTE_KEY)
+    ]
     if len(user_indices) <= keep_recent:
         # A single long turn: cut at the last user message if anything precedes it
         if user_indices and user_indices[-1] > 1:
@@ -61,6 +69,7 @@ def compact_messages(
     keep_recent: int = 2,
     max_summary_tokens: int = 2048,
     focus: str = "",
+    on_usage: Optional[Callable[[Dict[str, int]], None]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Replace older turns with a summary.
@@ -81,6 +90,14 @@ def compact_messages(
 
     old = messages[1:split]
     transcript = _render_transcript(old)
+    if len(transcript) > MAX_TRANSCRIPT_CHARS:
+        # The summary request must fit the model too: keep the start and the
+        # most recent part
+        head = MAX_TRANSCRIPT_CHARS // 4
+        tail = MAX_TRANSCRIPT_CHARS - head
+        transcript = (
+            transcript[:head] + "\n\n...(earlier middle part left out)...\n\n" + transcript[-tail:]
+        )
 
     instructions = SUMMARY_INSTRUCTIONS
     if focus.strip():
@@ -94,6 +111,8 @@ def compact_messages(
         max_tokens=max_summary_tokens,
         temperature=0.1,
     )
+    if on_usage is not None and getattr(turn, "usage", None):
+        on_usage(turn.usage)
     summary = turn.content.strip() or "(no summary produced)"
     logger.info(f"Compacted {len(old)} messages into a summary")
 

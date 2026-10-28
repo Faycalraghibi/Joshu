@@ -49,7 +49,7 @@ def test_review_once_after_an_edit(tmp_path, monkeypatch):
     client = Script([write("a.txt", "x"), say("done"), say("checked: all done")])
     response = make(client, monkeypatch, tmp_path).run("create a.txt")
     assert response.text == "checked: all done"
-    assert client.requests[2][-1] == {"role": "user", "content": SELF_REVIEW_NOTE}
+    assert client.requests[2][-1]["content"] == SELF_REVIEW_NOTE
     assert len(client.requests) == 3  # one review, not a loop
 
 

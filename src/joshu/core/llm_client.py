@@ -10,10 +10,43 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol
 
 logger = logging.getLogger(__name__)
+
+
+# Messages Joshu adds itself (notes to the model, not the user's requests)
+# carry this key; keys starting with "_" are never sent (wire_messages)
+NOTE_KEY = "_note"
+
+
+def note_message(content: str) -> Dict[str, Any]:
+    """A user-role message the harness adds: a note to the model, not a request."""
+    return {"role": "user", "content": content, NOTE_KEY: True}
+
+
+def wire_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The messages as sent: without Joshu's own keys (those starting with "_")."""
+    return [
+        {k: v for k, v in m.items() if not k.startswith("_")}
+        if any(k.startswith("_") for k in m)
+        else m
+        for m in messages
+    ]
+
+
+# Provider messages that mean the request is longer than the model's context
+_CONTEXT_OVERFLOW = re.compile(
+    r"context[ _-]?(length|window)|maximum context|prompt is too long|too many tokens"
+    r"|context_length_exceeded|reduce the length|input is too long",
+    re.I,
+)
+
+
+def is_context_overflow(error: BaseException) -> bool:
+    return bool(_CONTEXT_OVERFLOW.search(str(error)))
 
 
 class LLMError(Exception):
@@ -166,6 +199,7 @@ class OpenAIChatClient:
         for more reasoning where the provider has a setting for it
         (high_effort_options).
         """
+        messages = wire_messages(messages)
         if self.cache_breakpoints:
             from joshu.core.prompt_cache import add_cache_breakpoints
 
@@ -388,6 +422,13 @@ class FallbackChatClient:
             for key, value in (("thinking", thinking), ("effort", effort))
             if value is not None
         }
+        shown = []
+
+        def show(delta: str) -> None:
+            shown.append(delta)
+            if on_text:
+                on_text(delta)
+
         for index, client in enumerate(self.clients):
             try:
                 turn = client.complete(
@@ -395,12 +436,14 @@ class FallbackChatClient:
                     tools,
                     max_tokens=max_tokens,
                     temperature=temperature,
-                    on_text=on_text,
+                    on_text=show,
                     on_reasoning=on_reasoning,
                     **options,
                 )
             except LLMError as e:
-                if not e.unavailable:
+                # Once part of an answer is on screen, another endpoint would
+                # print a second one after it: report the failure instead
+                if not e.unavailable or shown:
                     raise
                 logger.warning(f"Endpoint unavailable, trying the next one: {e}")
                 failures.append(str(e))

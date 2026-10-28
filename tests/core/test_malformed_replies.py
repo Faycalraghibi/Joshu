@@ -46,7 +46,8 @@ def test_tool_call_written_as_text_is_sent_back(tmp_path):
     client = FakeClient([text("Nowells </function> </tool_call>"), text("Implemented it.")])
     response = make_agent(client, cwd=tmp_path).run("implement the cache")
     assert response.text == "Implemented it."
-    assert client.requests[1][-1] == {"role": "user", "content": TOOL_AS_TEXT_NOTE}
+    last = client.requests[1][-1]
+    assert (last["role"], last["content"]) == ("user", TOOL_AS_TEXT_NOTE)
 
 
 def test_gibberish_after_a_failed_call_is_sent_back(tmp_path):
@@ -116,4 +117,4 @@ def test_a_cut_off_reply_is_sent_back(tmp_path):
     client = FakeClient([text("The overlap check should be (a.start < b."), text("Fixed it.")])
     response = make_agent(client, cwd=tmp_path).run("fix the overlap bug")
     assert response.text == "Fixed it."
-    assert client.requests[1][-1] == {"role": "user", "content": CUT_OFF_NOTE}
+    assert client.requests[1][-1]["content"] == CUT_OFF_NOTE
