@@ -161,7 +161,7 @@ to your user config.
 | `code_nav` | Definition, references or hover from the language server (loaded on demand) | no |
 | `run_shell_command` | Run a command (fresh shell each call; `background: true` for long-running ones) | yes |
 | `bash_output`, `kill_bash` | Read the output of / stop a background command (loaded when one starts); `bash_output` can wait, `until` its output matches a regex (a server's "Listening on") or, with `timeout` alone, until it ends | no |
-| `web_search` / `web_fetch` | Search the web / fetch a URL | no / yes |
+| `web_search` / `web_fetch` | Search the web / fetch a URL | yes / yes (a query or URL can carry project data out) |
 | `write_todos` | Track steps | no |
 | `memory` | Save, read or delete notes kept across sessions | save and delete: as an edit (asked in default mode, refused in plan mode) |
 | `skill` | Load a skill's instructions (when skills exist) | no |

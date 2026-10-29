@@ -38,7 +38,7 @@ APPROVAL_MODES = {
     "default": PermissionMode.DEFAULT,
     "accept_edits": PermissionMode.ACCEPT_EDITS,
     "plan": PermissionMode.PLAN,
-    "auto": PermissionMode.BYPASS,
+    "auto": PermissionMode.AUTO,
     "bypass": PermissionMode.BYPASS,
 }
 
@@ -66,6 +66,27 @@ class _PendingApproval:
     request: ApprovalRequest
     answered: threading.Event = field(default_factory=threading.Event)
     choice: ApprovalChoice = ApprovalChoice.NO
+
+
+def permission_mode_for(approval_mode: str) -> PermissionMode:
+    """
+    The permission mode for a client's approval_mode. Bypass (everything runs
+    without asking) is the server's decision, not a client's: it needs
+    a2a_allow_bypass: true in the server's config (and bypass not ruled out by
+    managed settings).
+    """
+    from joshu.core.config import get_config_manager
+    from joshu.core.permissions import bypass_allowed
+
+    mode = APPROVAL_MODES.get(approval_mode, PermissionMode.DEFAULT)
+    if mode == PermissionMode.BYPASS and not (
+        get_config_manager().get("a2a_allow_bypass", False) and bypass_allowed()
+    ):
+        raise ValueError(
+            "This server doesn't run tasks in bypass mode (a2a_allow_bypass: true in its "
+            "config allows it); use safe_only, accept_edits, auto or plan."
+        )
+    return mode
 
 
 class AgentTaskRunner:
@@ -141,7 +162,7 @@ class AgentTaskRunner:
 
             load_mcp_tools()  # in this worker thread: no event loop running here
 
-            mode = APPROVAL_MODES.get(self.settings.approval_mode, PermissionMode.DEFAULT)
+            mode = permission_mode_for(self.settings.approval_mode)
             agent = Agent(
                 client=self.client_factory(self.settings),
                 permissions=PermissionManager(mode, approver=self._approve),

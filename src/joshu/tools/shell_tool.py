@@ -172,6 +172,27 @@ def set_shell_sandbox(sandbox: Optional[Any]) -> None:
     get_shell_config().sandbox = sandbox
 
 
+def _sandboxed_argv(command: str, cwd: Optional[str]) -> List[str]:
+    """The sandbox's argument list for `command` (a sandbox must be set)."""
+    from pathlib import Path
+
+    return _current_sandbox().argv(command, Path(cwd) if cwd else None)
+
+
+def _current_sandbox() -> Any:
+    sandbox = get_shell_config().sandbox
+    if sandbox is not None:
+        from joshu.tools.filesystem_tools import context_root
+
+        root = context_root()
+        if root is not None and root != sandbox.workspace:
+            import copy
+
+            sandbox = copy.copy(sandbox)
+            sandbox.workspace = root
+    return sandbox
+
+
 def _sandboxed(command: str, cwd: Optional[str]) -> str:
     """The command line to execute: wrapped in the sandbox when one is set."""
     sandbox = get_shell_config().sandbox
@@ -230,7 +251,12 @@ def _command_line(command: str, cwd: Optional[str]) -> Tuple[Union[str, List[str
     multi-line command (python -c with several lines, a heredoc) goes to Git
     Bash: cmd.exe would run only its first line.
     """
-    bash = git_bash() if "\n" in command.strip() else None
+    multiline = "\n" in command.strip()
+    if multiline and get_shell_config().sandbox is not None:
+        # The sandbox's own argument list, without a shell: as one command
+        # line, cmd.exe would run only the first line of the command
+        return _sandboxed_argv(command, cwd), False
+    bash = git_bash() if multiline else None
     if bash is not None and get_shell_config().sandbox is None:
         return [bash, "-c", command], False
     return _sandboxed(command, cwd), True

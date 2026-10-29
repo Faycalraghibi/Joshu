@@ -36,7 +36,7 @@ WEB_SEARCH_TOOL_SPEC = {
     description="Search the web for current information (recent versions, news, docs).",
     parameters=WEB_SEARCH_TOOL_SPEC,
     enabled=True,
-    requires_approval=False,
+    requires_approval=True,  # a query can carry project data out
 )
 def web_search_tool(query: str, max_results: int = 5) -> Dict[str, Any]:
     """
