@@ -27,6 +27,7 @@ sandbox isn't available, commands run unsandboxed and still need approval.
 from __future__ import annotations
 
 import logging
+import os
 import platform
 import shlex
 import shutil
@@ -153,6 +154,8 @@ class BubblewrapSandbox(Sandbox):
             "--chdir", str(self._cwd(cwd)),
             "--unshare-pid",
             "--die-with-parent",
+            # Its own session: no TIOCSTI input pushed into the user's terminal
+            "--new-session",
         ]  # fmt: skip
         if not self.network:
             args.append("--unshare-net")
@@ -166,6 +169,11 @@ def _bwrap_hide(path: Path) -> List[str]:
     return ["--ro-bind", "/dev/null", str(path)]
 
 
+def seatbelt_string(text: str) -> str:
+    """`text` as a string literal in a seatbelt profile (quotes and backslashes escaped)."""
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 class SeatbeltSandbox(Sandbox):
     name = "seatbelt"
 
@@ -175,7 +183,7 @@ class SeatbeltSandbox(Sandbox):
             "(allow default)",
             "(deny file-write*)",
             "(allow file-write*"
-            f' (subpath "{self.workspace}")'
+            f" (subpath {seatbelt_string(str(self.workspace))})"
             ' (subpath "/private/tmp") (subpath "/private/var/folders")'
             ' (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero"))',
         ]
@@ -183,7 +191,7 @@ class SeatbeltSandbox(Sandbox):
             rules.append("(deny network*)")
         for path in self.hidden_paths():
             kind = "subpath" if path.is_dir() else "literal"
-            rules.append(f'(deny file-read* ({kind} "{path}"))')
+            rules.append(f"(deny file-read* ({kind} {seatbelt_string(str(path))}))")
         return "\n".join(rules)
 
     def argv(self, command: str, cwd: Optional[Path] = None) -> List[str]:
@@ -202,6 +210,10 @@ class DockerSandbox(Sandbox):
         relative = self._cwd(cwd).relative_to(self.workspace)
         workdir = str(PurePosixPath(DOCKER_WORKDIR, *relative.parts))
         args = ["docker", "run", "--rm", "-v", f"{self.workspace}:{DOCKER_WORKDIR}", "-w", workdir]
+        if hasattr(os, "getuid"):
+            # Not root: files it writes belong to the user, and it can't do
+            # what only root can in the container
+            args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         if not self.network:
             args += ["--network", "none"]
         return args + [self.image, "sh", "-c", command]
