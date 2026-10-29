@@ -132,3 +132,14 @@ def test_url_rule_host_wildcard_matches_only_that_domain():
     assert not rules.allows("web_fetch", {"url": "https://evil.com/.github.com/x"})
     assert not rules.allows("web_fetch", {"url": "https://evil.com/?q=.github.com/x"})
     assert not rules.allows("web_fetch", {"url": "https://docs.github.com.evil.com/x"})
+
+
+def test_allowing_private_fetches_is_a_real_setting():
+    from joshu.core.config import get_config_manager
+    from joshu.tools.web_fetch import _private_fetch_allowed
+
+    assert get_config_manager().set("web_fetch_allow_private", True)
+    try:
+        assert _private_fetch_allowed()
+    finally:
+        get_config_manager().set("web_fetch_allow_private", False)

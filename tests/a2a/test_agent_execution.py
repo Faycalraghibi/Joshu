@@ -130,13 +130,29 @@ def test_cancel_task_from_a_confirmation_stops_the_agent(tmp_path):
 
 
 def test_bypass_mode_needs_no_confirmation(tmp_path):
-    events, _ = run_task(
+    from joshu.core.config import get_config_manager
+
+    get_config_manager().set("a2a_allow_bypass", True)  # the server allows it
+    try:
+        events, _ = run_task(
+            tmp_path,
+            [call("write_file", path="new.txt", content="x"), text("done")],
+            approval_mode="bypass",
+        )
+    finally:
+        get_config_manager().set("a2a_allow_bypass", False)
+    assert not of_type(events, EventType.CONFIRMATION_REQUEST)
+    assert (tmp_path / "new.txt").exists()
+
+
+def test_a_client_cannot_choose_bypass_by_default(tmp_path):
+    events, task = run_task(
         tmp_path,
         [call("write_file", path="new.txt", content="x"), text("done")],
         approval_mode="bypass",
     )
-    assert not of_type(events, EventType.CONFIRMATION_REQUEST)
-    assert (tmp_path / "new.txt").exists()
+    assert not (tmp_path / "new.txt").exists()
+    assert task.state.value == "failed"
 
 
 def test_model_errors_fail_the_task(tmp_path):

@@ -98,6 +98,10 @@ DEFAULT_CONFIG = {
     # False forbids bypass mode (Shift+Tab, --permission-mode bypass, -y); meant
     # for managed settings
     "allow_bypass": True,
+    # A2A clients may ask for bypass mode only when the server allows it
+    "a2a_allow_bypass": False,
+    # web_fetch refuses localhost and private addresses unless this is true
+    "web_fetch_allow_private": False,
     "context_window": 128000,
     "compact_threshold": 0.8,
     "tool_output_limit": 16000,
@@ -227,6 +231,8 @@ class JoshuConfig:
     verify_timeout: int = 300
     thinking: str = "on"
     allow_bypass: bool = True
+    a2a_allow_bypass: bool = False
+    web_fetch_allow_private: bool = False
     retry_broken_replies: bool = True
     permission_mode: str = "default"
     context_window: int = 128000
