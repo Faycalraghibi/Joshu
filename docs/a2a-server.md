@@ -440,3 +440,7 @@ Test coverage (94 tests):
 - [Agent Tools](agent.md#tools) - Tool execution framework
 - [Chat & Scheduling](chat-and-scheduling.md) - Session and scheduler details
 - [MCP Servers](mcp-servers.md) - External tool integration
+
+## Bypass mode
+
+A client can ask for `approval_mode: bypass` (everything runs without asking) only when the server allows it: `a2a_allow_bypass: true` in the server's config (and bypass not ruled out by managed settings). Otherwise the task fails with a message saying so. `auto` runs in auto mode: a model reviews actions that would ask.

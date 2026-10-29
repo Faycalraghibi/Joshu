@@ -21,6 +21,7 @@ from joshu.core.sandbox import (
     SeatbeltSandbox,
     configure_shell_sandbox,
     resolve_sandbox,
+    seatbelt_string,
 )
 from joshu.tools.shell_tool import (
     get_shell_config,
@@ -65,7 +66,7 @@ def test_seatbelt_profile_limits_writes_and_network(tmp_path):
     box = SeatbeltSandbox(tmp_path)
     profile = box.profile()
     assert "(deny file-write*)" in profile
-    assert f'(subpath "{tmp_path.resolve()}")' in profile
+    assert f"(subpath {seatbelt_string(str(tmp_path.resolve()))})" in profile
     assert "(deny network*)" in profile
     assert "(deny network*)" not in SeatbeltSandbox(tmp_path, network=True).profile()
     argv = box.argv("ls")

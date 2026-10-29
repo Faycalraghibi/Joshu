@@ -7,6 +7,7 @@ from joshu.core.sandbox import (
     BubblewrapSandbox,
     SandboxSettings,
     SeatbeltSandbox,
+    seatbelt_string,
 )
 
 
@@ -35,8 +36,10 @@ def test_bubblewrap_hides_existing_credentials(home, tmp_path):
 
 def test_seatbelt_denies_reading_them(home, tmp_path):
     profile = SeatbeltSandbox(tmp_path).profile()
-    assert f'(deny file-read* (subpath "{(home / ".ssh").resolve()}"))' in profile
-    assert f'(deny file-read* (literal "{(home / ".netrc").resolve()}"))' in profile
+    ssh = seatbelt_string(str((home / ".ssh").resolve()))
+    netrc = seatbelt_string(str((home / ".netrc").resolve()))
+    assert f"(deny file-read* (subpath {ssh}))" in profile
+    assert f"(deny file-read* (literal {netrc}))" in profile
 
 
 def test_never_hides_the_project(home):
