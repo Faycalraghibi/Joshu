@@ -67,6 +67,8 @@ def is_valid_url(url: str) -> bool:
 
 
 MAX_REDIRECTS = 5
+# A page whose declared size is larger is refused before its body is read
+MAX_DOWNLOAD_BYTES = 10 * 1024 * 1024
 
 
 def _is_private_address(address: str) -> bool:
@@ -194,6 +196,17 @@ def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
                 "content": None,
                 "content_type": None,
                 "error": f"Too many redirects (more than {MAX_REDIRECTS})",
+            }
+
+        declared = response.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
+            return {
+                "success": False,
+                "url": url,
+                "content": None,
+                "content_type": response.headers.get("content-type"),
+                "error": f"The page is too large ({int(declared)} bytes; the limit is "
+                f"{MAX_DOWNLOAD_BYTES}). Download it with a shell command if you need it.",
             }
 
         if response.status_code >= 400:
