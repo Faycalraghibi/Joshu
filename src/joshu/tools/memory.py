@@ -226,6 +226,23 @@ def _format_memory_content(facts: List[str]) -> str:
     return "\n".join(lines)
 
 
+def _insert_facts(content: str, facts: List[str]) -> str:
+    """`content` with `facts` added at the end of the memory section's list."""
+    lines = content.split("\n")
+    start = next(i for i, line in enumerate(lines) if line.strip() == MEMORY_SECTION_HEADER)
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if lines[i].startswith("#"):
+            end = i
+            break
+    last_fact = max((i for i in range(start + 1, end) if lines[i].startswith("- ")), default=start)
+    insert_at = last_fact + 1 if last_fact > start else start + 2
+    new_lines = [f"- {fact}" for fact in facts]
+    lines[insert_at:insert_at] = new_lines
+    stamp = f"_Last updated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}_"
+    return "\n".join(stamp if line.startswith("_Last updated:") else line for line in lines)
+
+
 def save_memory_to_file(facts: List[str], append: bool = True) -> Dict[str, Any]:
     """
     Save facts to the memory file.
@@ -258,8 +275,13 @@ def save_memory_to_file(facts: List[str], append: bool = True) -> Dict[str, Any]
                 all_facts.append(fact)
                 new_count += 1
 
-        # Write to file
-        content = _format_memory_content(all_facts)
+        # Add the new facts to the file as it is: rewriting it from the parsed
+        # list lost anything the user wrote outside it
+        added = all_facts[len(existing_facts) :]
+        if append and memory_path.exists() and MEMORY_SECTION_HEADER in content:
+            content = _insert_facts(content, added)
+        else:
+            content = _format_memory_content(all_facts)
         memory_path.write_text(content, encoding="utf-8")
 
         logger.info(f"Saved {new_count} new facts to memory (total: {len(all_facts)})")

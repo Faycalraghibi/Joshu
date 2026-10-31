@@ -32,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 # Default configuration
 DEFAULT_TIMEOUT = 60
+MAX_TIMEOUT = 600  # seconds the model may give a command; longer ones run in the background
 DEFAULT_MAX_OUTPUT = 10000  # Characters
 
 
@@ -325,20 +326,31 @@ def run_shell_command(
             process_env.update(env)
 
         args, use_shell = _command_line(command, cwd)
-        result = subprocess.run(
+        process = subprocess.Popen(
             args,
             shell=use_shell,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
             text=True,
-            timeout=timeout,
             cwd=cwd,
             env=process_env,
             encoding="utf-8",
             errors="replace",
+            **NEW_GROUP,
         )
-
-        stdout = result.stdout
-        stderr = result.stderr
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Stop the whole tree: killing only the shell leaves its children
+            # running, and their open pipes would keep communicate() waiting
+            _kill_process_tree(process)
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            raise
+        result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
 
         # Strip colors if requested
         if strip_colors or config.strip_colors:
@@ -523,10 +535,20 @@ def _detach(
     }
 
 
+# Commands start in their own process group (POSIX), so the whole tree can be stopped
+NEW_GROUP: Dict[str, Any] = {} if os.name == "nt" else {"start_new_session": True}
+
+
 def _kill_process_tree(process: Any) -> None:
+    """Stop a command and every process it started."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
-    else:
+        return
+    import signal
+
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
         process.kill()
 
 
@@ -574,6 +596,7 @@ def start_background_process(
                 stdin=subprocess.DEVNULL,
                 cwd=cwd,
                 env=process_env,
+                **NEW_GROUP,
             )
 
         info = ProcessInfo(
@@ -691,29 +714,32 @@ def stop_background_process(process_id: str) -> Dict[str, Any]:
     info = _background_processes[process_id]
     if info.process.poll() is not None:
         del _background_processes[process_id]
+        _remove_log(info)
         return {"success": True, "message": f"Process {process_id} had already finished"}
 
     try:
-        info.process.terminate()
-        info.process.wait(timeout=5)
+        # The whole tree: terminating only the shell left what it started running
+        _kill_process_tree(info.process)
+        try:
+            info.process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            info.process.kill()
         del _background_processes[process_id]
-
-        return {
-            "success": True,
-            "message": f"Process {process_id} terminated",
-        }
-    except subprocess.TimeoutExpired:
-        info.process.kill()
-        del _background_processes[process_id]
-        return {
-            "success": True,
-            "message": f"Process {process_id} killed (did not terminate gracefully)",
-        }
+        _remove_log(info)
+        return {"success": True, "message": f"Process {process_id} stopped"}
     except Exception as e:
         return {
             "success": False,
             "error": str(e),
         }
+
+
+def _remove_log(info: "ProcessInfo") -> None:
+    if info.log_path is not None:
+        try:
+            info.log_path.unlink(missing_ok=True)
+        except OSError:
+            pass  # still open on Windows: removed at exit
 
 
 # cmd.exe ends a command at the first line break: the rest never runs, and the
@@ -789,6 +815,8 @@ def run_shell_command_tool(
     if multiline:
         return {"success": False, "error": multiline}
 
+    # The model picks the timeout: within reason (use background for longer)
+    timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     if background:
         return start_background_process(command, cwd=working_directory)
     if _detachable:
