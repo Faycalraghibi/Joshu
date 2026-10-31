@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from difflib import unified_diff
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Union
+from typing import Any, Dict, Iterator, List, Optional, Set, Union
 
 from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker, is_protected
 from joshu.core.tool_registry import register_tool
@@ -130,6 +130,28 @@ def is_gitignored(path: Path) -> bool:
         return False
 
 
+def gitignored(paths: List[Path]) -> Set[Path]:
+    """
+    The paths .gitignore excludes, with one git call for all of them (one
+    process per path made listing a large folder slow). Empty outside a repo.
+    """
+    if not paths:
+        return set()
+    try:
+        result = subprocess.run(
+            ["git", "check-ignore", "--stdin", "-z"],
+            input="\0".join(str(p) for p in paths).encode("utf-8") + b"\0",
+            capture_output=True,
+            cwd=get_workspace_root(),
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return set()
+    if result.returncode not in (0, 1):
+        return set()  # not a repository
+    ignored = {name for name in result.stdout.decode("utf-8", "replace").split("\0") if name}
+    return {p for p in paths if str(p) in ignored}
+
+
 def generate_diff(original: str, modified: str, filename: str) -> str:
     """
     Generate a unified diff between original and modified content.
@@ -239,17 +261,15 @@ def list_directory_tool(
         entries = []
         ignore_patterns = ignore_patterns or []
 
-        for item in sorted(resolved.iterdir()):
-            # Skip hidden files unless requested
-            if not show_hidden and item.name.startswith("."):
-                continue
-
-            # Check ignore patterns
-            if any(fnmatch.fnmatch(item.name, pattern) for pattern in ignore_patterns):
-                continue
-
-            # Check gitignore
-            if respect_gitignore and is_gitignored(item):
+        items = [
+            item
+            for item in sorted(resolved.iterdir())
+            if (show_hidden or not item.name.startswith("."))
+            and not any(fnmatch.fnmatch(item.name, pattern) for pattern in ignore_patterns)
+        ]
+        ignored = gitignored(items) if respect_gitignore else set()
+        for item in items:
+            if item in ignored:
                 continue
 
             stat = item.stat()
@@ -336,21 +356,28 @@ def read_file_tool(
         if not resolved.is_file():
             return {"success": False, "error": f"Not a file: {path}"}
 
-        # Try to read as text
-        try:
-            content = resolved.read_text(encoding=encoding)
-        except UnicodeDecodeError:
-            # Binary file - return base64
-            import base64
-
-            binary_content = resolved.read_bytes()
+        raw = resolved.read_bytes()
+        # A binary file (a NUL byte near the start) is described, not dumped:
+        # its base64 would fill the context and mean nothing to the model
+        if b"\x00" in raw[:8192]:
             return {
                 "success": True,
                 "path": path,
-                "content": base64.b64encode(binary_content).decode("ascii"),
+                "content": f"Binary file ({len(raw)} bytes): not shown as text.",
                 "is_binary": True,
-                "size": len(binary_content),
+                "size": len(raw),
             }
+        note = None
+        try:
+            content = raw.decode(encoding)
+        except UnicodeDecodeError:
+            # Text in another encoding (Latin-1, cp1252, ...): readable all the same
+            content = raw.decode(encoding, errors="replace")
+            note = (
+                "The file isn't valid UTF-8: characters that couldn't be decoded show as "
+                "\ufffd. Edit it with care (or with a script that keeps its encoding)."
+            )
+        content = content.replace("\r\n", "\n")
 
         # Handle line range
         lines = content.splitlines()
@@ -363,16 +390,23 @@ def read_file_tool(
             if start < 0 or start >= total_lines:
                 return {"success": False, "error": f"Invalid start_line: {start_line}"}
 
-            content = "\n".join(lines[start:end])
-            return {
-                "success": True,
-                "path": path,
-                "content": content,
-                "is_binary": False,
-                "start_line": start + 1,
-                "end_line": min(end, total_lines),
-                "total_lines": total_lines,
-            }
+            lines = lines[start:end]
+            content = "\n".join(lines)
+            if len(content) <= READ_MAX_CHARS:
+                result = {
+                    "success": True,
+                    "path": path,
+                    "content": content,
+                    "is_binary": False,
+                    "start_line": start + 1,
+                    "end_line": min(end, total_lines),
+                    "total_lines": total_lines,
+                }
+                if note:
+                    result["note"] = note
+                return result
+        else:
+            start = 0
 
         if len(content) > READ_MAX_CHARS:
             # Whole lines up to the limit, and how to read the rest
@@ -382,25 +416,36 @@ def read_file_tool(
                     break
                 size += len(line) + 1
                 shown += 1
+            text = "\n".join(lines[:shown])
+            cut_line = ""
+            if len(text) > READ_MAX_CHARS:
+                # One line longer than the limit (minified code, a data dump)
+                text = text[:READ_MAX_CHARS]
+                cut_line = f" Line {start + 1} is cut at {READ_MAX_CHARS} characters."
+            first, last = start + 1, start + shown
             return {
                 "success": True,
                 "path": path,
-                "content": "\n".join(lines[:shown]),
+                "content": text,
                 "is_binary": False,
-                "start_line": 1,
-                "end_line": shown,
+                "start_line": first,
+                "end_line": last,
                 "total_lines": total_lines,
-                "note": f"Large file: showing lines 1-{shown} of {total_lines}. Read more "
-                f"with start_line={shown + 1}, or search_file_content to find what you need.",
+                "note": f"Large file: showing lines {first}-{last} of {total_lines}.{cut_line} "
+                f"Read more with start_line={last + 1}, or search_file_content to find what "
+                "you need." + (f" {note}" if note else ""),
             }
 
-        return {
+        result = {
             "success": True,
             "path": path,
             "content": content,
             "is_binary": False,
             "total_lines": total_lines,
         }
+        if note:
+            result["note"] = note
+        return result
 
     except ValueError as e:
         return {"success": False, "error": str(e)}
@@ -615,11 +660,10 @@ def glob_tool(
             return {"success": False, "error": f"Directory not found: {path}"}
 
         matches = []
-        for match in resolved.glob(pattern):
-            if respect_gitignore and is_gitignored(match):
-                continue
-
-            if not match.is_file():
+        files = [match for match in resolved.glob(pattern) if match.is_file()]
+        ignored = gitignored(files) if respect_gitignore else set()
+        for match in files:
+            if match in ignored:
                 continue
 
             stat = match.stat()
