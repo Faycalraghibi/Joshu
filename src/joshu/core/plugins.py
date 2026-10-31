@@ -114,9 +114,16 @@ def has_manifest(directory: Path) -> bool:
     return (directory / MANIFEST).is_file() or (directory / CLAUDE_MANIFEST).is_file()
 
 
+def _inside(directory: Path, relative: str) -> Optional[Path]:
+    """`relative` under the plugin's directory, or None when it points outside it."""
+    base = directory.resolve()
+    path = (base / relative).resolve()
+    return path if path == base or base in path.parents else None
+
+
 def _read_claude_plugin(directory: Path) -> Dict[str, Any]:
     """A Claude Code plugin's manifest, hooks and MCP servers, as a Joshu manifest."""
-    from joshu.core.claude_compat import read_hooks_json, read_mcp_json
+    from joshu.core.claude_compat import read_hooks_data, read_hooks_json, read_mcp_json
 
     manifest = directory / CLAUDE_MANIFEST
     try:
@@ -128,20 +135,20 @@ def _read_claude_plugin(directory: Path) -> Dict[str, Any]:
     hooks_spec = data.get("hooks", "./hooks/hooks.json")
     hooks: Dict[str, Any] = {}
     for spec in hooks_spec if isinstance(hooks_spec, list) else [hooks_spec]:
-        if isinstance(spec, str) and (directory / spec).is_file():
-            for event, entries in read_hooks_json(directory / spec, directory).items():
+        found = _inside(directory, spec) if isinstance(spec, str) else None
+        if found is not None and found.is_file():
+            for event, entries in read_hooks_json(found, directory).items():
                 hooks.setdefault(event, []).extend(entries)
         elif isinstance(spec, dict):
-            temp = directory / ".joshu-inline-hooks.json"
-            temp.write_text(json.dumps({"hooks": spec.get("hooks", spec)}), encoding="utf-8")
-            for event, entries in read_hooks_json(temp, directory).items():
+            inline = {"hooks": spec.get("hooks", spec)}
+            for event, entries in read_hooks_data(inline, directory).items():
                 hooks.setdefault(event, []).extend(entries)
-            temp.unlink()
     mcp_spec = data.get("mcpServers", "./.mcp.json")
+    mcp_file = _inside(directory, mcp_spec) if isinstance(mcp_spec, str) else None
     if isinstance(mcp_spec, dict):
         servers = _expand(mcp_spec, directory)
-    elif isinstance(mcp_spec, str) and (directory / mcp_spec).is_file():
-        servers = read_mcp_json(directory / mcp_spec, directory)
+    elif mcp_file is not None and mcp_file.is_file():
+        servers = read_mcp_json(mcp_file, directory)
     else:
         servers = {}
     return {
