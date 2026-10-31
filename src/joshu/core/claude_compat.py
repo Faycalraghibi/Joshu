@@ -11,7 +11,9 @@ Claude Code plugins (`.claude-plugin/plugin.json`, `hooks/hooks.json`,
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -128,6 +130,29 @@ def expand_root(value: Any, root: Path) -> Any:
     return value
 
 
+_ROOT_TOKEN = re.compile(
+    r"""(?P<quote>["']?)\$\{(?:CLAUDE_PLUGIN_ROOT|PLUGIN_DIR)\}(?P<rest>[^\s"']*)"""
+)
+
+
+def expand_root_in_command(command: str, root: Path) -> str:
+    """
+    ${CLAUDE_PLUGIN_ROOT} in a shell command. Written inside quotes it is
+    replaced as is; unquoted, the path it starts is quoted, so a plugin folder
+    with spaces (C:\\Users\\Jane Doe\\...) stays one word.
+    """
+
+    def replace(match: "re.Match[str]") -> str:
+        path = f"{root}{match.group('rest')}"
+        if match.group("quote"):
+            return match.group("quote") + path
+        if os.name == "nt":
+            return f'"{path}"' if " " in path else path
+        return shlex.quote(path)
+
+    return _ROOT_TOKEN.sub(replace, command)
+
+
 def read_hooks_json(path: Path, root: Path) -> Dict[str, List[Dict[str, Any]]]:
     """
     A Claude Code hooks.json as a Joshu `hooks:` mapping:
@@ -136,6 +161,13 @@ def read_hooks_json(path: Path, root: Path) -> Dict[str, List[Dict[str, Any]]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
+        return {}
+    return read_hooks_data(data, root)
+
+
+def read_hooks_data(data: Any, root: Path) -> Dict[str, List[Dict[str, Any]]]:
+    """Like read_hooks_json, from the parsed JSON ({"hooks": {...}})."""
+    if not isinstance(data, dict):
         return {}
     hooks: Dict[str, List[Dict[str, Any]]] = {}
     for event, groups in (data.get("hooks") or {}).items():
@@ -160,7 +192,7 @@ def read_hooks_json(path: Path, root: Path) -> Dict[str, List[Dict[str, Any]]]:
                     continue
                 if hook.get("type", "command") != "command":
                     continue
-                command = str(expand_root(hook.get("command") or "", root)).strip()
+                command = expand_root_in_command(str(hook.get("command") or ""), root).strip()
                 if not command:
                     continue
                 entry: Dict[str, Any] = {"command": _python_command(command)}
