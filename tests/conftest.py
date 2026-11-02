@@ -72,15 +72,23 @@ def _restore_tool_registry():
     """
     Tests that clear or change the global tool registry don't leak into
     later tests (tests/tools emptied it, and agent tests run after them found
-    no read_file).
+    no read_file). Built-in tool modules imported for the first time during a
+    test stay registered, since Python caches the module in sys.modules and
+    won't re-run @register_tool on later imports.
     """
-    from joshu.core.tool_registry import ToolRegistry
+    from joshu.core.tool_registry import BUILTIN_TOOL_MODULES, ToolRegistry
 
     registry = ToolRegistry()
     saved = dict(registry._tools)
     yield
+    added_builtins = {
+        name: spec
+        for name, spec in registry._tools.items()
+        if name not in saved and getattr(spec.function, "__module__", None) in BUILTIN_TOOL_MODULES
+    }
     registry._tools.clear()
     registry._tools.update(saved)
+    registry._tools.update(added_builtins)
 
 
 @pytest.fixture(autouse=True)

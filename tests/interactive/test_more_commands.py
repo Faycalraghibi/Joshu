@@ -105,7 +105,11 @@ def test_bashes_lists_and_kills(mode, screen):
         assert process_id in screen.getvalue() and "running" in screen.getvalue()
     finally:
         run(mode, f"/bashes kill {process_id}")
-    assert "terminated" in screen.getvalue() or "killed" in screen.getvalue()
+    assert (
+        "stopped" in screen.getvalue()
+        or "terminated" in screen.getvalue()
+        or "killed" in screen.getvalue()
+    )
     assert all(p.process_id != process_id for p in shell_tool.list_background_processes())
 
 

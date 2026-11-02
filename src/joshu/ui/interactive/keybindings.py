@@ -81,6 +81,7 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
 
     @kb.add(
         "enter",
+        eager=True,
         filter=Condition(lambda: get_app().current_buffer.text.endswith("\\")),
     )
     def _(event):
