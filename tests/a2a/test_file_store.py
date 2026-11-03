@@ -157,6 +157,26 @@ class TestFileTaskStore:
         assert restored_file.exists()
         assert restored_file.read_text() == "hello world"
 
+    def test_restore_workspace_emits_no_deprecation_warning(self, store, temp_storage):
+        """Restoring a workspace should pass tarfile's filter argument (no 3.14 warning)."""
+        import warnings
+
+        task = Task.create(AgentSettings(), task_id="test-warn")
+        store.save(task)
+
+        workspace = temp_storage / "workspace_warn"
+        workspace.mkdir()
+        (workspace / "file.txt").write_text("clean", encoding="utf-8")
+        store.save_workspace("test-warn", workspace)
+
+        restore_dir = temp_storage / "restored_warn"
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", DeprecationWarning)
+            assert store.restore_workspace("test-warn", restore_dir) is True
+
+        deprecations = [w for w in caught if issubclass(w.category, DeprecationWarning)]
+        assert deprecations == [], [str(w.message) for w in deprecations]
+
     def test_get_storage_size(self, store):
         """Test getting storage size."""
         task = Task.create(AgentSettings(), task_id="test-123")
