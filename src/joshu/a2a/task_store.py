@@ -371,7 +371,10 @@ class FileTaskStore(TaskStore):
                             continue
                         yield member
 
-                tar.extractall(target_dir, members=safe_members(tar))
+                if hasattr(tarfile, "data_filter"):
+                    tar.extractall(target_dir, members=safe_members(tar), filter="data")
+                else:
+                    tar.extractall(target_dir, members=safe_members(tar))
 
             logger.debug(f"Restored workspace for task {task_id} to {target_dir}")
             return True
