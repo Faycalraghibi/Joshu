@@ -61,6 +61,7 @@ class ShellViewer:
         self.index = 0
         self.opened: Optional[str] = None  # process_id whose output is shown
         self.message = ""
+        self.confirm_kill: Optional[str] = None  # process_id awaiting y/n confirmation
 
     # ------------------------------------------------------------- keys
 
@@ -74,30 +75,59 @@ class ShellViewer:
         return processes[self.index]
 
     def move(self, step: int) -> None:
+        self.confirm_kill = None
         count = len(self.processes())
         if self.opened is None and count:
             self.index = (self.index + step) % count
 
     def enter(self) -> None:
+        self.confirm_kill = None
         info = self.selected()
         if info is not None:
             self.opened = info.process_id
             self.message = ""
 
     def back(self) -> bool:
-        """Esc: from the output to the list; True when the viewer should close."""
+        """Esc: cancel pending confirmation, or go back from output to list; True to close."""
+        if self.confirm_kill is not None:
+            self.confirm_kill = None
+            return False
         if self.opened is not None:
             self.opened = None
             return False
         return True
 
+    def request_kill(self) -> None:
+        info = self.selected()
+        if info is not None:
+            self.confirm_kill = info.process_id
+            self.message = ""
+
+    def confirm_stop(self) -> None:
+        if self.confirm_kill is not None:
+            self.confirm_kill = None
+            self.kill()
+
+    def cancel_stop(self) -> None:
+        self.confirm_kill = None
+
     def kill(self) -> None:
+        self.confirm_kill = None
         info = self.selected()
         if info is None:
             return
         result = stop_background_process(info.process_id)
         self.message = str(result.get("message") or result.get("error") or "")
         self.opened = None
+
+    def _confirm_prompt(self, width: int) -> Optional[str]:
+        if self.confirm_kill is None:
+            return None
+        info = next((p for p in self.processes() if p.process_id == self.confirm_kill), None)
+        if info is None:
+            self.confirm_kill = None
+            return None
+        return f"Stop {_fit(info.command, max(10, width - 16))}? y/n"
 
     # ----------------------------------------------------------- render
 
@@ -123,9 +153,13 @@ class ShellViewer:
                 (state_style, f"{state:<20}"),
                 (line_style, _fit(info.command, max(10, width - 36)) + "\n"),
             ]
-        if self.message:
-            out.append(("class:message", f"\n {self.message}\n"))
-        out.append(("class:hint", f"\n {LIST_KEYS}"))
+        confirm = self._confirm_prompt(width)
+        if confirm:
+            out.append(("class:message", f"\n {confirm}"))
+        else:
+            if self.message:
+                out.append(("class:message", f"\n {self.message}\n"))
+            out.append(("class:hint", f"\n {LIST_KEYS}"))
         return out
 
     def _render_output(self, info: ProcessInfo, width: int, height: int) -> Fragments:
@@ -134,6 +168,8 @@ class ShellViewer:
         body_rows = max(1, height - 5)
         lines = peek_process_output(info).splitlines() or ["(no output yet)"]
         shown = [_fit(line, width - 2) for line in lines[-body_rows:]]
+        confirm = self._confirm_prompt(width)
+        footer = ("class:message", f" {confirm}") if confirm else ("class:hint", f" {OUTPUT_KEYS}")
         return [
             ("class:title", f" {info.process_id}  "),
             (state_style, state),
@@ -141,7 +177,7 @@ class ShellViewer:
             ("class:rule", f"{rule}\n"),
             ("", "".join(f" {line}\n" for line in shown)),
             ("class:rule", f"{rule}\n"),
-            ("class:hint", f" {OUTPUT_KEYS}"),
+            footer,
         ]
 
 
@@ -158,7 +194,11 @@ def run_viewer(viewer: Optional[ShellViewer] = None, **app_options: Any) -> None
     keys.add("up")(lambda event: viewer.move(-1))
     keys.add("down")(lambda event: viewer.move(1))
     keys.add("enter")(lambda event: viewer.enter())
-    keys.add("k")(lambda event: viewer.kill())
+    keys.add("k")(lambda event: viewer.request_kill())
+    keys.add("y")(lambda event: viewer.confirm_stop())
+    keys.add("Y")(lambda event: viewer.confirm_stop())
+    keys.add("n")(lambda event: viewer.cancel_stop())
+    keys.add("N")(lambda event: viewer.cancel_stop())
 
     @keys.add("escape", eager=True)
     @keys.add("q")

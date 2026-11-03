@@ -221,7 +221,7 @@ class IDEServer:
             def log_message(self, format, *args):
                 pass  # Suppress logging
 
-        server = socketserver.TCPServer((self.config.host, 0), Handler)
+        server = socketserver.TCPServer((self.config.host, self.config.port), Handler)
         self._port = server.server_address[1]
         self._running = True
         self._server = server
@@ -278,10 +278,12 @@ class IDEServer:
         info_file = temp_dir / f"joshu-ide-server-{os.getpid()}-{self._port}.json"
 
         try:
-            info_file.write_text(json.dumps(info))
-            # Restrict permissions (Unix only)
-            if os.name != "nt":
-                os.chmod(info_file, 0o600)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+            if hasattr(os, "O_NOFOLLOW"):
+                flags |= os.O_NOFOLLOW
+            fd = os.open(str(info_file), flags, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(info))
             logger.debug(f"Server info written to {info_file}")
         except Exception as e:
             logger.warning(f"Failed to write server info: {e}")
