@@ -160,6 +160,29 @@ def skills_destination(global_: bool, cwd: Optional[Path] = None) -> Path:
     return (find_repo_root(cwd) or cwd) / PROJECT_SKILLS
 
 
+def _ignore_unsafe_entries(root: Path) -> Callable[[str, List[str]], List[str]]:
+    """Skip .git and any symlink or junction whose target lies outside `root`."""
+    resolved_root = root.resolve()
+
+    def _ignore(directory: str, names: List[str]) -> List[str]:
+        skipped: List[str] = []
+        dir_path = Path(directory)
+        for name in names:
+            if name == ".git":
+                skipped.append(name)
+                continue
+            entry = dir_path / name
+            is_link = entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())
+            if is_link:
+                try:
+                    entry.resolve(strict=False).relative_to(resolved_root)
+                except (OSError, ValueError):
+                    skipped.append(name)
+        return skipped
+
+    return _ignore
+
+
 def install_skills(
     request: AddRequest,
     cwd: Optional[Path] = None,
@@ -191,7 +214,7 @@ def install_skills(
             if target.exists():
                 shutil.rmtree(target)
                 result.replaced.append(name)
-            shutil.copytree(skill.path, target, ignore=shutil.ignore_patterns(".git"))
+            shutil.copytree(skill.path, target, ignore=_ignore_unsafe_entries(skill.path))
             result.installed[name] = target
         return result
 

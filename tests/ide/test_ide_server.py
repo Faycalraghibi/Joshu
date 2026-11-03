@@ -4,7 +4,7 @@ Tests for IDE Server.
 
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from joshu.ide.server import DiffProposal, IdeContext, IDEServer, ServerConfig
 
@@ -152,18 +152,61 @@ class TestIDEServer:
 
         assert server.proposals["test123"].status == "rejected"
 
-    def test_write_server_info(self):
+    def test_write_server_info(self, tmp_path, monkeypatch):
         """Should write server info file."""
+        monkeypatch.setattr("joshu.ide.server.tempfile.gettempdir", lambda: str(tmp_path))
         server = IDEServer()
         server._port = 12345
         server.config.workspace_path = "/test"
 
-        with patch.object(Path, "write_text") as mock_write:
-            server._write_server_info()
-            mock_write.assert_called_once()
+        server._write_server_info()
 
-            # Verify JSON content
-            call_args = mock_write.call_args[0][0]
-            data = json.loads(call_args)
-            assert data["port"] == 12345
-            assert data["workspace_path"] == "/test"
+        files = list(tmp_path.glob("joshu-ide-server-*-12345.json"))
+        assert len(files) == 1
+        data = json.loads(files[0].read_text(encoding="utf-8"))
+        assert data["port"] == 12345
+        assert data["workspace_path"] == "/test"
+
+    def test_write_server_info_creates_file_with_0600_mode(self, tmp_path, monkeypatch):
+        """Should create the token file with mode 0o600 from the start."""
+        import os
+
+        monkeypatch.setattr("joshu.ide.server.tempfile.gettempdir", lambda: str(tmp_path))
+        calls = []
+        real_open = os.open
+
+        def spy_open(path, flags, mode=0o777, *args, **kwargs):
+            calls.append((path, flags, mode))
+            return real_open(path, flags, mode, *args, **kwargs)
+
+        monkeypatch.setattr("joshu.ide.server.os.open", spy_open)
+
+        server = IDEServer(ServerConfig(workspace_path="/test"))
+        server._port = 12345
+        server._write_server_info()
+
+        assert len(calls) == 1
+        path, flags, mode = calls[0]
+        assert mode == 0o600
+        assert flags & os.O_CREAT
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        assert data["port"] == 12345
+        assert data["token"] == server.config.token
+
+    def test_start_uses_configured_port_when_nonzero(self, tmp_path, monkeypatch):
+        """Should bind config.port when it is not 0."""
+        import asyncio
+        import socket
+
+        monkeypatch.setattr("joshu.ide.server.tempfile.gettempdir", lambda: str(tmp_path))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            free_port = sock.getsockname()[1]
+
+        server = IDEServer(ServerConfig(host="127.0.0.1", port=free_port))
+        try:
+            bound_port = asyncio.run(server.start())
+            assert bound_port == free_port
+            assert server.port == free_port
+        finally:
+            asyncio.run(server.stop())

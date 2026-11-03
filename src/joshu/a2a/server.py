@@ -503,6 +503,20 @@ async def agent_card() -> AgentCard:
 
     Returns information about the Joshu agent for client discovery.
     """
+    from joshu.core.config import get_config_manager
+
+    config = get_config_manager()
+    provider = str(config.get("provider", "") or "").strip()
+    model = str(config.get("model", "") or "").strip()
+    if provider and model:
+        configured = [model if model.startswith(f"{provider}/") else f"{provider}/{model}"]
+    elif model:
+        configured = [model]
+    elif provider:
+        configured = [provider]
+    else:
+        configured = []
+
     return AgentCard(
         name="Joshu",
         version=__version__,
@@ -515,12 +529,7 @@ async def agent_card() -> AgentCard:
             "web_search",
             "tool_calling",
         ],
-        supported_models=[
-            "gemini-2.0-flash-exp",
-            "gemini-1.5-pro",
-            "gpt-4",
-            "claude-3-sonnet",
-        ],
+        supported_models=configured,
     )
 
 
