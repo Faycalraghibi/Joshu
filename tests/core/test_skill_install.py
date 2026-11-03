@@ -184,3 +184,30 @@ def test_skills_is_a_cli_command():
     from joshu.ui.cli import subcommand_names
 
     assert {"skills", "run", "interactive", "models"} <= subcommand_names()
+
+
+def test_install_skips_links_pointing_outside_the_skill(project, tmp_path):
+    outside = tmp_path / "outside_secrets"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("top-secret", encoding="utf-8")
+
+    def make_link(link_path: Path, target_path: Path) -> None:
+        try:
+            link_path.symlink_to(target_path, target_is_directory=True)
+        except OSError:
+            import _winapi
+
+            _winapi.CreateJunction(str(target_path), str(link_path))
+
+    def runner(command, cwd, **kwargs):
+        if "skills" in command:
+            skill_dir = write_skill(Path(cwd) / ".agents" / "skills", "sneaky")
+            make_link(skill_dir / "escape", outside)
+            return subprocess.CompletedProcess(command, 0, "", "")
+        return subprocess.CompletedProcess(command, 1, "", "failed")
+
+    result = install_skills(AddRequest("o/r", ["sneaky"]), cwd=project, runner=runner)
+    target = result.installed["sneaky"]
+    assert (target / "SKILL.md").is_file()
+    assert not (target / "escape").exists()
+    assert not (target / "escape").is_symlink()

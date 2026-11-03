@@ -14,6 +14,8 @@ Key principles:
 from __future__ import annotations
 
 import logging
+import re
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -292,9 +294,21 @@ class CoreToolScheduler:
         notice = f"\n... (output truncated, {len(output) - max_len} chars hidden)"
 
         if self.config.save_full_output and call_id:
-            # In real implementation, would save to temp file
-            self._output_files[call_id] = f"/tmp/tool_output_{call_id}.txt"
-            notice += "\n[Full output saved to temp file]"
+            safe_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", call_id) or "output"
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    prefix=f"joshu_tool_output_{safe_id}_",
+                    suffix=".txt",
+                    delete=False,
+                ) as tmp:
+                    tmp.write(output)
+                    path = tmp.name
+                self._output_files[call_id] = path
+                notice += f"\n[Full output saved to {path}]"
+            except OSError as e:
+                logger.warning(f"Failed to save full tool output: {e}")
 
         return truncated + notice
 

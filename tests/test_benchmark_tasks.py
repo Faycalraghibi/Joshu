@@ -41,3 +41,16 @@ def test_there_are_tasks_of_both_tiers():
 @pytest.mark.parametrize("task", TASKS, ids=[t.name for t in TASKS])
 def test_task_is_valid(task):
     assert bench.verify_task(task, {**os.environ, "PYTHONIOENCODING": "utf-8"}) == []
+
+
+def test_markdown_table_files_emit_no_syntax_warnings():
+    import warnings
+
+    task_dir = ROOT / "tasks" / "markdown-table"
+    for py_file in sorted(task_dir.rglob("*.py")):
+        source = py_file.read_text(encoding="utf-8")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", SyntaxWarning)
+            compile(source, str(py_file), "exec")
+        syntax_warnings = [w for w in caught if issubclass(w.category, SyntaxWarning)]
+        assert syntax_warnings == [], f"{py_file}: {[str(w.message) for w in syntax_warnings]}"
