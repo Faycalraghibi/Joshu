@@ -6,7 +6,7 @@ from typing import Any, Optional, Sequence
 def render(
     headers: Sequence[str], rows: Sequence[Sequence[Any]], align: Optional[Sequence[str]] = None
 ) -> str:
-    """
+    r"""
     A GitHub-flavoured Markdown table, one line per row, joined with "\n"
     (no trailing newline).
 

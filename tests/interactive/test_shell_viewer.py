@@ -99,6 +99,32 @@ def test_run_viewer_reads_keys():
     assert viewer.index == 1 and viewer.opened is None
 
 
+def test_run_viewer_confirms_before_killing():
+    processes = [fake("bash_1", "npm run dev")]
+    stopped = []
+
+    def fake_stop(process_id):
+        stopped.append(process_id)
+        return {"success": True, "message": f"Process {process_id} stopped"}
+
+    viewer = ShellViewer(lambda: processes)
+    with patch("joshu.ui.shell_viewer.stop_background_process", side_effect=fake_stop):
+        with create_pipe_input() as pipe:
+            pipe.send_text("kn" + ESC)
+            with create_app_session(input=pipe, output=DummyOutput()):
+                run_viewer(viewer)
+        assert stopped == []
+
+        with create_pipe_input() as pipe:
+            pipe.send_text("ky" + ESC)
+            with create_app_session(input=pipe, output=DummyOutput()):
+                run_viewer(viewer)
+        assert stopped == ["bash_1"]
+
+    viewer.request_kill()
+    assert "Stop npm run dev? y/n" in text(viewer.render(100, 30))
+
+
 def prompt_with(keys, processes):
     mode = SimpleNamespace(vim_enabled=False, notice="", cycle_mode=lambda: "")
     with (
