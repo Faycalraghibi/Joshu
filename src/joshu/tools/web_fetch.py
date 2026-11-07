@@ -7,6 +7,7 @@ This module enables the LLM to retrieve and summarize web content.
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import logging
 import re
@@ -25,14 +26,8 @@ except ImportError:
     HTTPX_AVAILABLE = False
     logger.warning("httpx not available. Install with: pip install httpx")
 
-try:
-    from bs4 import BeautifulSoup
-
-    BS4_AVAILABLE = True
-except ImportError:
-    BeautifulSoup = None  # type: ignore
-    BS4_AVAILABLE = False
-    logger.warning("beautifulsoup4 not available. Install with: pip install beautifulsoup4")
+# Checked without importing bs4 (and soupsieve) at module load; imported on first HTML parse
+BS4_AVAILABLE = importlib.util.find_spec("bs4") is not None
 
 
 DEFAULT_TIMEOUT = 15
@@ -295,6 +290,8 @@ def html_to_markdown(html: str) -> str:
         return text.strip()
 
     try:
+        from bs4 import BeautifulSoup
+
         soup = BeautifulSoup(html, "html.parser")
 
         for element in soup(["script", "style", "noscript", "iframe", "nav", "footer", "header"]):
