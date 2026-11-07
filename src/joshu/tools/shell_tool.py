@@ -453,6 +453,7 @@ def run_detachable(
             errors="replace",
             cwd=cwd,
             env=child_environment(),
+            **NEW_GROUP,
         )
     except Exception as e:
         return {"success": False, "error": str(e), "exit_code": -1, "command": command}
@@ -547,7 +548,11 @@ def _kill_process_tree(process: Any) -> None:
     import signal
 
     try:
-        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        pgid = os.getpgid(process.pid)
+        if pgid != os.getpgrp():
+            os.killpg(pgid, signal.SIGKILL)
+        else:
+            process.kill()
     except (ProcessLookupError, PermissionError, OSError):
         process.kill()
 

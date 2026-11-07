@@ -82,6 +82,61 @@ def test_the_model_cannot_set_an_unbounded_timeout(monkeypatch):
     assert seen["timeout"] == shell_tool.MAX_TIMEOUT
 
 
+def test_run_detachable_starts_new_process_group(monkeypatch):
+    seen_kwargs = {}
+
+    class FakeProc:
+        pid = 12345
+        returncode = 0
+        stdout = iter([])
+        stderr = iter([])
+
+        def __init__(self):
+            import io
+
+            self.stdout = io.StringIO("")
+            self.stderr = io.StringIO("")
+
+        def poll(self):
+            return 0
+
+    def fake_popen(args, **kwargs):
+        seen_kwargs.update(kwargs)
+        return FakeProc()
+
+    monkeypatch.setattr(shell_tool, "NEW_GROUP", {"start_new_session": True})
+    monkeypatch.setattr(shell_tool.subprocess, "Popen", fake_popen)
+
+    result = shell_tool.run_detachable("echo hi", timeout=5)
+    assert result["success"] is True
+    assert seen_kwargs.get("start_new_session") is True
+
+
+def test_kill_process_tree_never_kills_own_process_group(monkeypatch):
+    import signal
+
+    killed_pg = []
+    killed_proc = []
+
+    class FakeProc:
+        pid = 99999
+
+        def kill(self):
+            killed_proc.append(self.pid)
+
+    monkeypatch.setattr(shell_tool.os, "name", "posix")
+    monkeypatch.setattr(signal, "SIGKILL", 9, raising=False)
+    monkeypatch.setattr(shell_tool.os, "getpgid", lambda pid: 4242, raising=False)
+    monkeypatch.setattr(shell_tool.os, "getpgrp", lambda: 4242, raising=False)
+    monkeypatch.setattr(
+        shell_tool.os, "killpg", lambda pgid, sig: killed_pg.append((pgid, sig)), raising=False
+    )
+
+    shell_tool._kill_process_tree(FakeProc())
+    assert killed_pg == []
+    assert killed_proc == [99999]
+
+
 @pytest.fixture(autouse=True)
 def stop_leftovers():
     yield
