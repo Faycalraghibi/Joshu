@@ -87,6 +87,27 @@ def test_retries_and_timeout_come_from_config(monkeypatch):
     assert client._client.timeout.read == 300
 
 
+def test_client_uses_openai_timeout_not_httpx_directly(monkeypatch):
+    class CustomTimeout:
+        def __init__(self, timeout, connect=None):
+            self.read = timeout
+            self.connect = connect
+
+    seen = {}
+
+    def fake_openai(**kwargs):
+        seen.update(kwargs)
+        return MagicMock()
+
+    monkeypatch.setattr(openai, "Timeout", CustomTimeout)
+    monkeypatch.setattr(openai, "OpenAI", fake_openai)
+
+    OpenAIChatClient("https://example.test/v1", "k", "m", timeout=45.0)
+    assert isinstance(seen["timeout"], CustomTimeout)
+    assert seen["timeout"].read == 45.0
+    assert seen["timeout"].connect == 10.0
+
+
 def test_fallback_accepts_named_models(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
     config = get_config_manager()

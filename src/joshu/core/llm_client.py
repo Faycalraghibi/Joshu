@@ -168,16 +168,22 @@ class OpenAIChatClient:
         self.cache_breakpoints = cache_breakpoints
         # Context size of the model, when known (named models can set it)
         self.context_window: Optional[int] = None
-        import httpx
+        import openai
 
         # Short connect timeout: an unreachable endpoint should fail fast so the
         # next one can be tried; reads can take long for big responses. The SDK
         # retries connection errors, 408/409/429 and 5xx with exponential
-        # backoff, honoring Retry-After.
+        # backoff, honoring Retry-After. Use openai.Timeout so both httpx and
+        # httpx2 backends accept it.
+        timeout_cls = getattr(openai, "Timeout", None)
+        if timeout_cls is None:
+            import httpx
+
+            timeout_cls = httpx.Timeout
         self._client = OpenAI(
             base_url=base_url,
             api_key=api_key,
-            timeout=httpx.Timeout(timeout, connect=10.0),
+            timeout=timeout_cls(timeout, connect=10.0),
             max_retries=max(0, max_retries),
         )
 

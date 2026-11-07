@@ -4,6 +4,9 @@ All notable changes to the Joshu project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Shell and LLM client: `run_detachable` started child processes without a new process group on POSIX, so stopping or timing out a detached command sent `SIGKILL` to the parent process group (killing test runners); it now starts in its own process group and `_kill_process_tree` refuses to signal the current process group. `OpenAIChatClient` passed `httpx.Timeout` directly to `OpenAI(...)`, which fails on `openai` versions using `httpx2`; it now uses `openai.Timeout`.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
