@@ -41,7 +41,11 @@ def mcp_loading() -> bool:
     return _background is not None and _background.is_alive()
 
 
-def load_mcp_tools(report: Optional[Callable[[str], None]] = None) -> int:
+def load_mcp_tools(
+    report: Optional[Callable[[str], None]] = None,
+    *,
+    wait: bool = True,
+) -> int:
     """
     Connect to the MCP servers in config (and config/mcp.json) and register
     their tools with the agent's tool registry.
@@ -52,15 +56,22 @@ def load_mcp_tools(report: Optional[Callable[[str], None]] = None) -> int:
 
     Args:
         report: Receives a one-line summary when tools were registered
+        wait: When False, do not block on a background MCP startup thread
+            (start one if not yet running and return 0 immediately).
 
     Returns:
         Number of tools registered by this call.
     """
     global _loaded
     if _background is not None and _background is not threading.current_thread():
+        if not wait:
+            return 0
         _background.join()  # started at startup: wait for it, don't start again
         return 0
     if _loaded:
+        return 0
+    if not wait:
+        load_mcp_tools_in_background()
         return 0
     _loaded = True
 

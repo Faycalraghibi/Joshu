@@ -43,6 +43,7 @@ CONTEXT_SHOWN_FROM = 50
 # needs them, and the OpenAI SDK alone takes about two seconds to import
 WARM_UP_MODULES = (
     "openai",
+    "httpcore",
     "joshu.core.agent",
     "joshu.ui.agent_ui",
     "rich.markdown",
@@ -53,7 +54,6 @@ WARM_UP_MODULES = (
 def warm_up_in_background() -> None:
     """Import what the first request needs while the user types it."""
     import importlib
-    import ssl
     import threading
 
     def warm_up() -> None:
@@ -63,7 +63,9 @@ def warm_up_in_background() -> None:
             except Exception:  # only a head start: the request imports it anyway
                 pass
         try:
-            ssl.create_default_context()
+            from joshu.core.llm_client import warm_ssl_context
+
+            warm_ssl_context()
         except Exception:
             pass
 
@@ -280,7 +282,9 @@ class InteractiveMode:
         from joshu.ui.agent_ui import create_console_agent
 
         try:
-            self.agent, self.agent_ui = create_console_agent(model=self.model, sandbox=self.sandbox)
+            self.agent, self.agent_ui = create_console_agent(
+                model=self.model, sandbox=self.sandbox, wait_for_mcp=False
+            )
             return True
         except LLMError as e:
             self._show_message(f"Model unavailable: {e}")

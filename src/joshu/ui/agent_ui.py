@@ -1295,6 +1295,7 @@ def create_console_agent(
     console: Optional[Console] = None,
     quiet: bool = False,
     agent_options: Optional[Dict[str, Any]] = None,
+    wait_for_mcp: bool = True,
 ) -> tuple[Agent, ConsoleAgentUI]:
     """
     Build an agent wired to the terminal.
@@ -1315,8 +1316,14 @@ def create_console_agent(
     config = get_config_manager()
     ui = ConsoleAgentUI(console, quiet=quiet)
     ui.can_ask_user = interactive and not quiet
-    # MCP tools must be registered before the agent lists its tools
-    load_mcp_tools(report=None if quiet else lambda line: ui.console.print(f"[dim]{line}[/dim]"))
+    # MCP tools are registered before the agent lists its tools (in interactive
+    # mode, wait_for_mcp=False lets background MCP startup finish asynchronously
+    # and attach tools to the registry without blocking the first prompt)
+    report_cb = None if quiet else lambda line: ui.console.print(f"[dim]{line}[/dim]")
+    if wait_for_mcp:
+        load_mcp_tools(report=report_cb)
+    else:
+        load_mcp_tools(report=report_cb, wait=False)
     untrusted = getattr(config, "untrusted_project_config", None)
     if untrusted is not None and not quiet:
         ui.console.print(
