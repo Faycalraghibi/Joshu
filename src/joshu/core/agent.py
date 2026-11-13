@@ -109,6 +109,7 @@ PARALLEL_SAFE_TOOLS = {
     "list_directory",
     "glob",
     "search_file_content",
+    "code_nav",
     "web_search",
     "web_fetch",
     "bash_output",
@@ -1045,9 +1046,38 @@ class Agent:
     # ------------------------------------------------------------- tool calls
 
     def _run_tool_calls(self, calls: List[ToolCall]) -> None:
-        if self.parallel_tools and len(calls) > 1 and all(map(self._parallel_safe, calls)):
-            self._run_parallel(calls)
+        if not self.parallel_tools or len(calls) <= 1:
+            self._run_sequential(calls)
             return
+        # Partition into contiguous runs of parallel-safe vs sequential calls so
+        # a mixed turn (e.g. several reads followed by an edit) still overlaps
+        # its read-only runs while preserving order around stateful calls.
+        runs: List[Tuple[bool, List[ToolCall]]] = []
+        for call in calls:
+            safe = self._parallel_safe(call)
+            if runs and runs[-1][0] == safe:
+                runs[-1][1].append(call)
+            else:
+                runs.append((safe, [call]))
+
+        index = 0
+        for safe, batch in runs:
+            try:
+                if safe and len(batch) > 1:
+                    self._run_parallel(batch)
+                else:
+                    self._run_sequential(batch)
+            except KeyboardInterrupt:
+                # The interrupted batch already recorded results for its own
+                # remaining calls; fill in any later batches too.
+                for call in calls[index + len(batch) :]:
+                    self.messages.append(
+                        {"role": "tool", "tool_call_id": call.id, "content": "Interrupted by user."}
+                    )
+                raise
+            index += len(batch)
+
+    def _run_sequential(self, calls: List[ToolCall]) -> None:
         answered = 0
         try:
             for call in calls:

@@ -49,6 +49,29 @@ def test_python_undefined_name_is_reported_but_style_is_not(tmp_path):
     assert "F401" not in problems  # unused import is style, not breakage
 
 
+def test_ruff_command_prefers_native_binary_over_python_module(tmp_path, monkeypatch):
+    import os
+
+    from joshu.core import diagnostics
+
+    fake_bin = tmp_path / "Scripts"
+    fake_bin.mkdir()
+    fake_python = fake_bin / ("python.exe" if os.name == "nt" else "python")
+    fake_ruff = fake_bin / ("ruff.exe" if os.name == "nt" else "ruff")
+    fake_python.write_text("", encoding="utf-8")
+    fake_ruff.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(diagnostics.sys, "executable", str(fake_python))
+    if hasattr(diagnostics, "_find_ruff"):
+        diagnostics._find_ruff.cache_clear()
+    try:
+        cmd = diagnostics._ruff_command()
+        assert cmd == [str(fake_ruff)]
+    finally:
+        if hasattr(diagnostics, "_find_ruff"):
+            diagnostics._find_ruff.cache_clear()
+
+
 @pytest.mark.parametrize(
     "name,text,expected",
     [

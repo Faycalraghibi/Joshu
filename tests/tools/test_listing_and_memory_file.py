@@ -42,7 +42,45 @@ def test_glob_checks_gitignore_once(repo, monkeypatch):
 
     paths = {m["path"] for m in result["matches"]}
     assert "f3.py" in paths and "f3.log" not in paths
-    assert len(calls) == 1
+    assert len(calls) <= 1
+
+
+def test_glob_uses_git_ls_files_and_skips_ignored_dirs(repo, monkeypatch):
+    (repo / ".gitignore").write_text("*.log\nvenv_dir/\n", encoding="utf-8")
+    ignored_dir = repo / "venv_dir"
+    ignored_dir.mkdir()
+    (ignored_dir / "lib.py").write_text("x = 1", encoding="utf-8")
+    sub = repo / "pkg"
+    sub.mkdir()
+    (sub / "mod.py").write_text("y = 2", encoding="utf-8")
+
+    check_ignore_calls = count_check_ignore(monkeypatch)
+    result = glob_tool("**/*.py")
+
+    assert result["success"] is True
+    paths = {m["path"].replace("\\", "/") for m in result["matches"]}
+    assert "pkg/mod.py" in paths
+    assert "f0.py" in paths
+    assert "venv_dir/lib.py" not in paths
+    assert len(check_ignore_calls) == 0
+
+
+def test_glob_outside_git_prunes_noise_dirs(tmp_path):
+    filesystem_tools.set_workspace_root(tmp_path)
+    try:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("x = 1", encoding="utf-8")
+        for noise in (".venv", ".joshuvenv", "node_modules", "__pycache__"):
+            d = tmp_path / noise
+            d.mkdir()
+            (d / "noise.py").write_text("x = 0", encoding="utf-8")
+
+        result = glob_tool("**/*.py")
+        assert result["success"] is True
+        paths = {m["path"].replace("\\", "/") for m in result["matches"]}
+        assert paths == {"src/app.py"}
+    finally:
+        filesystem_tools._workspace_root = None
 
 
 def test_list_directory_checks_gitignore_once(repo, monkeypatch):
