@@ -247,16 +247,36 @@ class _StreamView:
     def __init__(self, ui: "ConsoleAgentUI", working: _Working) -> None:
         self.ui = ui
         self.working = working
+        self._cache_key: Optional[Tuple[int, str, bool, int]] = None
+        self._cache_lines: List[List[Segment]] = []
 
     def __rich_console__(self, console, options):
-        thinking = self.ui._thinking_tail(options.max_width)
+        with self.ui._lock:
+            thinking_text = self.ui._thinking
+            pending = self.ui._pending
+            version = self.ui._pending_version
+            first = not self.ui._reply_started
+        thinking = self.ui._thinking_tail(options.max_width, text=thinking_text)
         if thinking is not None:
             yield thinking
             yield Text()
-        tail = self.ui._pending.strip()
+        tail = pending.strip()
         if tail:
-            yield self.ui._message_block(tail, first=not self.ui._reply_started)
+            key = (version, tail, first, options.max_width)
+            if key != self._cache_key:
+                if _has_open_code_fence(tail):
+                    block = self.ui._plain_block(tail, first=first)
+                else:
+                    block = self.ui._message_block(tail, first=first)
+                self._cache_lines = console.render_lines(block, options, pad=False)
+                self._cache_key = key
+            for line in self._cache_lines:
+                yield from line
+                yield Segment.line()
             yield Text()
+        else:
+            self._cache_key = None
+            self._cache_lines = []
         yield self.working
 
 
@@ -274,6 +294,20 @@ def terminal_safe(text: str) -> str:
 def _elapsed(seconds: float) -> str:
     seconds = int(seconds)
     return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
+
+
+def _has_open_code_fence(text: str) -> bool:
+    """True when `text` contains an unclosed ``` or ~~~ code fence."""
+    fence: Optional[str] = None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        marker = stripped[:3]
+        if marker in ("```", "~~~"):
+            if fence is None:
+                fence = marker
+            elif marker == fence and stripped.strip("`~") == "":
+                fence = None
+    return fence is not None
 
 
 def split_complete_blocks(text: str) -> "tuple[str, str]":
@@ -334,6 +368,7 @@ class ConsoleAgentUI(AgentEvents):
         # Live reply: finished Markdown blocks are printed as they complete and
         # only the block being written is redrawn
         self._pending = ""
+        self._pending_version = 0
         self._reply_started = False
         self._working: Optional[_Working] = None
         self._live: Optional[Live] = None
@@ -863,6 +898,14 @@ class ConsoleAgentUI(AgentEvents):
         grid.add_row(Text("● " if first else "  "), _Trimmed(markdown))
         return grid
 
+    def _plain_block(self, text: str, first: bool) -> Table:
+        """Plain/dim live preview for an unfinished fenced code block."""
+        grid = Table.grid(padding=0)
+        grid.add_column(width=2, no_wrap=True)
+        grid.add_column()
+        grid.add_row(Text("● " if first else "  "), Text(terminal_safe(text).strip(), style="dim"))
+        return grid
+
     def _print_message(self, text: str) -> None:
         self.console.print()
         self.console.print(self._message_block(text, first=True))
@@ -874,11 +917,14 @@ class ConsoleAgentUI(AgentEvents):
         self.console.print(self._message_block(text, first=not self._reply_started))
         self._reply_started = True
 
-    def _thinking_tail(self, width: int, lines: int = 3) -> Optional[Text]:
+    def _thinking_tail(
+        self, width: int, lines: int = 3, text: Optional[str] = None
+    ) -> Optional[Text]:
         """The last few lines of the reasoning being streamed, dim."""
-        if not self._thinking.strip():
+        source = self._thinking if text is None else text
+        if not source.strip():
             return None
-        thinking = terminal_safe(self._thinking).strip()
+        thinking = terminal_safe(source).strip()
         rows = [row for row in thinking.splitlines() if row.strip()][-lines:]
         room = max(10, width - 4)
         shown = [row if len(row) <= room else "…" + row[-(room - 1) :] for row in rows]
@@ -907,9 +953,11 @@ class ConsoleAgentUI(AgentEvents):
         if self._thinking:
             self._finish_thinking()
         self._pending += delta
-        done, self._pending = split_complete_blocks(self._pending)
-        if done.strip():
-            self._print_block(done)
+        self._pending_version += 1
+        if "\n" in delta:
+            done, self._pending = split_complete_blocks(self._pending)
+            if done.strip():
+                self._print_block(done)
         if self._live is None:
             self._start_spinner("Writing")
         if self._working is not None:
@@ -918,6 +966,7 @@ class ConsoleAgentUI(AgentEvents):
 
     def _flush_reply(self) -> None:
         text, self._pending = self._pending, ""
+        self._pending_version += 1
         self._print_block(text)
 
     def _start_spinner(self, label: str = "Thinking") -> None:

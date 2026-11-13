@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import subprocess
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -24,8 +25,31 @@ MAX_CHARS = 120
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
+def _app_is_running() -> bool:
+    """True while a prompt_toolkit Application is actively running."""
+    try:
+        from prompt_toolkit.application.current import get_app_or_none
+
+        app = get_app_or_none()
+        return bool(app is not None and app.is_running)
+    except Exception:
+        return False
+
+
+def _invalidate_app() -> None:
+    """Ask the active prompt_toolkit Application to redraw, if one is running."""
+    try:
+        from prompt_toolkit.application.current import get_app_or_none
+
+        app = get_app_or_none()
+        if app is not None and app.is_running:
+            app.invalidate()
+    except Exception:
+        pass
+
+
 class StatusLine:
-    """Runs the status line command and caches its output."""
+    """Runs the status line command and caches its output without blocking the UI."""
 
     def __init__(self, refresh: float = REFRESH_SECONDS, timeout: float = TIMEOUT_SECONDS):
         self.refresh = refresh
@@ -33,20 +57,83 @@ class StatusLine:
         self._command: Optional[str] = None
         self._text = ""
         self._at = 0.0
+        self._lock = threading.Lock()
+        self._refreshing = False
+        self._generation = 0
 
-    def text(self, command: Optional[str], context: Dict[str, Any]) -> str:
-        """The status line for `command` ("" when unset or failing)."""
+    def text(
+        self,
+        command: Optional[str],
+        context: Dict[str, Any],
+        *,
+        blocking: Optional[bool] = None,
+    ) -> str:
+        """The status line for `command` ("" when unset or failing).
+
+        Returns cached text immediately while a prompt_toolkit app is running
+        (or after the first load) and refreshes stale values on a background
+        thread (at most one in flight at a time).
+        """
         if not command:
             return ""
         now = time.monotonic()
-        if command == self._command and now - self._at < self.refresh:
-            return self._text
-        self._command, self._at = command, now
-        self._text = run_statusline(command, context, self.timeout)
-        return self._text
+        with self._lock:
+            if command == self._command and now - self._at < self.refresh:
+                return self._text
+            is_first = command != self._command
+            sync = blocking if blocking is not None else (is_first and not _app_is_running())
+            if sync:
+                self._command = command
+                self._at = now
+                generation = self._generation
+                ctx_copy = dict(context)
+            else:
+                if is_first:
+                    self._command = command
+                    self._text = ""
+                    self._at = 0.0
+                    self._generation += 1
+                cached = self._text
+                if not self._refreshing:
+                    self._refreshing = True
+                    generation = self._generation
+                    ctx_copy = dict(context)
+                    threading.Thread(
+                        target=self._refresh_worker,
+                        args=(command, ctx_copy, generation),
+                        name="joshu-statusline",
+                        daemon=True,
+                    ).start()
+                return cached
+
+        result = run_statusline(command, ctx_copy, self.timeout)
+        with self._lock:
+            if self._generation == generation and self._command == command:
+                self._text = result
+                self._at = time.monotonic()
+        return result
+
+    def _refresh_worker(self, command: str, context: Dict[str, Any], generation: int) -> None:
+        result = ""
+        try:
+            result = run_statusline(command, context, self.timeout)
+        finally:
+            changed = False
+            with self._lock:
+                self._refreshing = False
+                if self._generation == generation and self._command == command:
+                    changed = result != self._text
+                    self._text = result
+                    self._at = time.monotonic()
+            if changed:
+                _invalidate_app()
 
     def reset(self) -> None:
-        self._command = None
+        with self._lock:
+            self._command = None
+            self._text = ""
+            self._at = 0.0
+            self._generation += 1
 
 
 def run_statusline(command: str, context: Dict[str, Any], timeout: float = TIMEOUT_SECONDS) -> str:

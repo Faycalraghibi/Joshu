@@ -71,6 +71,8 @@ class JoshuCompleter(Completer):
         self.entries = entries
         self.root = root
         self._files: Optional[List[str]] = None
+        self._file_index: Optional[List[Tuple[str, str, str]]] = None
+        self._indexed_source: Optional[List[str]] = None
 
     @property
     def commands(self) -> List[str]:
@@ -98,13 +100,45 @@ class JoshuCompleter(Completer):
                 yield Completion("@" + path, start_position=-len(word), display=path)
 
     def _match_files(self, query: str) -> List[str]:
-        files = self._list_files()
+        indexed = self._indexed_files()
         if not query:
-            return files[:MAX_SUGGESTIONS]
-        starts = [f for f in files if f.lower().startswith(query)]
-        names = [f for f in files if f not in starts and Path(f).name.lower().startswith(query)]
-        contains = [f for f in files if f not in starts and f not in names and query in f.lower()]
+            return [path for path, _, _ in indexed[:MAX_SUGGESTIONS]]
+        starts: List[str] = []
+        names: List[str] = []
+        contains: List[str] = []
+        seen: set[str] = set()
+        for path, path_lower, name_lower in indexed:
+            if path in seen:
+                continue
+            if path_lower.startswith(query):
+                starts.append(path)
+                seen.add(path)
+                if len(starts) >= MAX_SUGGESTIONS:
+                    return starts
+            elif name_lower.startswith(query):
+                if len(names) < MAX_SUGGESTIONS:
+                    names.append(path)
+                    seen.add(path)
+            elif query in path_lower:
+                if len(contains) < MAX_SUGGESTIONS:
+                    contains.append(path)
+                    seen.add(path)
         return (starts + names + contains)[:MAX_SUGGESTIONS]
+
+    def _indexed_files(self) -> List[Tuple[str, str, str]]:
+        files = self._list_files()
+        if (
+            self._file_index is None
+            or self._indexed_source is not files
+            or len(self._file_index) != len(files)
+        ):
+            index: List[Tuple[str, str, str]] = []
+            for path in files:
+                lower = path.lower()
+                index.append((path, lower, lower.rsplit("/", 1)[-1]))
+            self._file_index = index
+            self._indexed_source = files
+        return self._file_index
 
     def _list_files(self) -> List[str]:
         if self._files is None:
