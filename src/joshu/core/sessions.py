@@ -74,8 +74,11 @@ def save_session(agent: "Agent") -> Path:
         or messages
         and message_text(messages[0].get("content")).startswith(SUMMARY_PREFIX)
     ):
-        # Compaction replaced the first request: keep the title saved before
-        title = _saved_title(agent.session_id) or title
+        # Compaction replaced the first request: prefer the cached in-memory title
+        # before falling back to reading the saved session from disk.
+        title = getattr(agent, "_initial_title", "") or _saved_title(agent.session_id) or title
+    elif title and not getattr(agent, "_initial_title", ""):
+        agent._initial_title = " ".join(title.split())[:100]
     data = {
         "version": SESSION_VERSION,
         "id": agent.session_id,

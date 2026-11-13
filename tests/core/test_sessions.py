@@ -232,3 +232,28 @@ def test_saved_after_each_tool_round_not_only_at_the_end(tmp_path):
     agent = make_agent(Snapshot([AssistantTurn(tool_calls=[call]), text("done")]), tmp_path)
     agent.run("look around")
     assert seen == [["user", "assistant", "tool"]]
+
+
+def test_save_after_compaction_keeps_title_without_reloading_disk(tmp_path, monkeypatch):
+    from joshu.core import sessions as sessions_mod
+    from joshu.core.compaction import SUMMARY_PREFIX
+
+    agent = make_agent(FakeClient([text("ok")]), tmp_path, session_id="comp1")
+    agent.run("original user title")
+    assert load_session("comp1")["title"] == "original user title"
+
+    # Simulate compaction replacing the first user message with a summary
+    agent.messages = [
+        agent.messages[0],
+        {"role": "user", "content": SUMMARY_PREFIX + "earlier summary"},
+        {"role": "assistant", "content": "continued"},
+    ]
+
+    def fail_load(_sid):
+        raise AssertionError("save_session should not reload the session file from disk")
+
+    with monkeypatch.context() as m:
+        m.setattr(sessions_mod, "load_session", fail_load)
+        sessions_mod.save_session(agent)
+
+    assert load_session("comp1")["title"] == "original user title"
