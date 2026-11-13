@@ -169,6 +169,89 @@ def test_summary_tokens_count_toward_usage(workspace):  # noqa: F811
     assert agent.usage["prompt_tokens"] >= 100
 
 
+def test_compaction_disables_thinking():
+    from joshu.core.compaction import compact_messages
+
+    seen_kwargs = []
+
+    class RecordingClient:
+        model = "fake"
+
+        def complete(self, messages, tools=None, **kwargs):
+            seen_kwargs.append(kwargs)
+            return AssistantTurn(content="compact summary")
+
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "turn 1"},
+        {"role": "assistant", "content": "ans 1"},
+        {"role": "user", "content": "turn 2"},
+        {"role": "assistant", "content": "ans 2"},
+        {"role": "user", "content": "turn 3"},
+    ]
+    compact_messages(messages, RecordingClient(), keep_recent=1)
+    assert seen_kwargs and seen_kwargs[0].get("thinking") is False
+
+
+def test_overflow_recovery_skips_summarize_when_clearing_is_enough(workspace, monkeypatch):  # noqa: F811
+    agent = make_agent(FakeClient([]), context_window=20000, compact_threshold=0.8)
+    # Build >10 old tool results with big output (>5000 tokens freed)
+    for i in range(10):
+        cid = f"c{i}"
+        agent.messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": cid,
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": f'{{"path": "f{i}.py"}}'},
+                    }
+                ],
+            }
+        )
+        agent.messages.append({"role": "tool", "tool_call_id": cid, "content": "x" * 10000})
+
+    called_summarize = []
+    monkeypatch.setattr(agent, "_summarize", lambda tokens: called_summarize.append(tokens) or True)
+
+    assert agent._compact_after_overflow() is True
+    assert called_summarize == []
+
+
+def test_request_tools_is_cached_and_invalidates_on_changes(workspace, monkeypatch):  # noqa: F811
+    from joshu.core import tool_schema
+    from joshu.core.permissions import PermissionMode
+
+    agent = make_agent(FakeClient([]))
+    calls = 0
+    real_lean = tool_schema.lean_definition
+
+    def counting_lean(defn):
+        nonlocal calls
+        calls += 1
+        return real_lean(defn)
+
+    monkeypatch.setattr(tool_schema, "lean_definition", counting_lean)
+    first = agent.request_tools()
+    first_calls = calls
+    assert first_calls > 0
+
+    second = agent.request_tools()
+    assert second == first
+    assert calls == first_calls  # served from cache
+
+    agent._loaded_tools.add("web_fetch")
+    agent.request_tools()
+    assert calls > first_calls  # invalidated when loaded tools change
+
+    after_load_calls = calls
+    agent.set_mode(PermissionMode.PLAN)
+    agent.request_tools()
+    assert calls > after_load_calls  # invalidated when permission mode changes
+
+
 # ------------------------------------------------------------ fallback client
 
 

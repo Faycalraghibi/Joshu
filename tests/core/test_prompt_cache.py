@@ -11,7 +11,7 @@ from joshu.core.prompt_cache import (
 from joshu.core.providers import BUILTIN_PROVIDERS
 
 
-def test_breakpoints_on_system_and_last_user_message():
+def test_breakpoints_on_system_and_last_message_including_tool():
     messages = [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "first"},
@@ -23,9 +23,36 @@ def test_breakpoints_on_system_and_last_user_message():
     marked = add_cache_breakpoints(messages)
 
     assert marked[0]["content"] == [{"type": "text", "text": "sys", "cache_control": EPHEMERAL}]
-    assert marked[3]["content"] == [{"type": "text", "text": "second", "cache_control": EPHEMERAL}]
-    assert marked[1]["content"] == "first" and marked[5]["content"] == "out"
+    assert marked[5]["content"] == [{"type": "text", "text": "out", "cache_control": EPHEMERAL}]
+    assert marked[1]["content"] == "first" and marked[3]["content"] == "second"
     assert messages[0]["content"] == "sys"  # the input is not modified
+    assert messages[5]["content"] == "out"
+
+
+def test_breakpoint_skips_empty_trailing_assistant_message():
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+    ]
+    marked = add_cache_breakpoints(messages)
+
+    assert marked[0]["content"] == [{"type": "text", "text": "sys", "cache_control": EPHEMERAL}]
+    assert marked[1]["content"] == [{"type": "text", "text": "first", "cache_control": EPHEMERAL}]
+    assert marked[2]["content"] == ""
+
+
+def test_breakpoint_on_trailing_assistant_with_text():
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "answer"},
+    ]
+    marked = add_cache_breakpoints(messages)
+
+    assert marked[0]["content"] == [{"type": "text", "text": "sys", "cache_control": EPHEMERAL}]
+    assert marked[2]["content"] == [{"type": "text", "text": "answer", "cache_control": EPHEMERAL}]
+    assert marked[1]["content"] == "first"
 
 
 def test_breakpoint_goes_on_the_text_part_of_a_multipart_message():

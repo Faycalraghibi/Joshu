@@ -28,6 +28,7 @@ SYSTEM = (
     "with a short reason the agent can act on."
 )
 _client: Any = None
+DEFAULT_PROMPT_HOOK_TIMEOUT = 10.0
 
 
 def _hook_client() -> Any:
@@ -37,7 +38,7 @@ def _hook_client() -> Any:
         from joshu.core.llm_client import create_chat_client
 
         model = str(get_config_manager().get("hook_model", "") or "") or None
-        _client = create_chat_client(model)
+        _client = create_chat_client(model, timeout=DEFAULT_PROMPT_HOOK_TIMEOUT, max_retries=1)
     return _client
 
 
@@ -65,12 +66,15 @@ def run_prompt_hook(prompt: str, event_json: str, timeout: Optional[int] = None)
         if "$ARGUMENTS" in prompt
         else f"{prompt}\n\nEvent:\n{event_json}"
     )
+    messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instructions}]
+    options: dict[str, Any] = {"max_tokens": 400, "temperature": 0.0, "thinking": False}
+    if timeout is not None:
+        options["timeout"] = timeout
     try:
-        turn = _hook_client().complete(
-            [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instructions}],
-            max_tokens=400,
-            temperature=0.0,
-        )
+        try:
+            turn = _hook_client().complete(messages, **options)
+        except TypeError:  # a client without thinking/timeout kwargs
+            turn = _hook_client().complete(messages, max_tokens=400, temperature=0.0)
     except Exception as e:  # an unreachable model must not stop the agent
         logger.warning(f"Prompt hook couldn't ask the model: {e}")
         return HookResult(success=False, allowed=True, error=str(e))

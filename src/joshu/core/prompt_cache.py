@@ -28,21 +28,30 @@ def model_wants_breakpoints(model: str, patterns: Sequence[str]) -> bool:
 def add_cache_breakpoints(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     A copy of `messages` with cache breakpoints on the system prompt and the
-    last user message. The input is not modified.
+    last cacheable message (including tool and assistant turns so multi-turn
+    tool loops reuse the prefix cache). The input is not modified.
     """
     marked = list(messages)
     targets = []
     if marked and marked[0].get("role") == "system":
         targets.append(0)
-    last_user = next(
-        (i for i in range(len(marked) - 1, -1, -1) if marked[i].get("role") == "user"), None
+    last_cacheable = next(
+        (i for i in range(len(marked) - 1, -1, -1) if _has_cacheable_content(marked[i])),
+        None,
     )
-    if last_user is not None and last_user not in targets:
-        targets.append(last_user)
+    if last_cacheable is not None and last_cacheable not in targets:
+        targets.append(last_cacheable)
 
     for index in targets:
         marked[index] = _with_breakpoint(marked[index])
     return marked
+
+
+def _has_cacheable_content(message: Dict[str, Any]) -> bool:
+    content = message.get("content")
+    if isinstance(content, str):
+        return bool(content)
+    return isinstance(content, list) and bool(content)
 
 
 def _with_breakpoint(message: Dict[str, Any]) -> Dict[str, Any]:
