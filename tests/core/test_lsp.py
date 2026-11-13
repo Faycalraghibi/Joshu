@@ -163,3 +163,19 @@ def test_helpers(tmp_path):
     assert uri_to_path((tmp_path / "a b.py").resolve().as_uri()) == (tmp_path / "a b.py").resolve()
     assert find_command("go", {"go": ""}) is None
     assert find_command("python", {"python": [sys.executable]}) == [sys.executable]
+
+
+def test_diagnostics_settle_is_tight(workspace):
+    import time
+
+    assert lsp.DIAGNOSTICS_SETTLE <= 0.2
+    manager = lsp.get_lsp_manager()
+    path = workspace / "shapes.py"
+    manager.diagnostics(path)  # warm up server
+
+    path.write_text("x = BAD\n", encoding="utf-8")
+    started = time.monotonic()
+    errors = manager.diagnostics(path)
+    elapsed = time.monotonic() - started
+    assert len(errors) == 1
+    assert elapsed < 0.5
