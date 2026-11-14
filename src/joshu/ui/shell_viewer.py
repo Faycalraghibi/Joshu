@@ -11,7 +11,8 @@ Opened with Down on an empty prompt (the bottom bar says when shells run) or
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Callable, List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from joshu.tools.shell_tool import (
     ProcessInfo,
@@ -62,6 +63,7 @@ class ShellViewer:
         self.opened: Optional[str] = None  # process_id whose output is shown
         self.message = ""
         self.confirm_kill: Optional[str] = None  # process_id awaiting y/n confirmation
+        self._output_cache: Dict[str, Tuple[Path, int, int, List[str]]] = {}
 
     # ------------------------------------------------------------- keys
 
@@ -162,11 +164,31 @@ class ShellViewer:
             out.append(("class:hint", f"\n {LIST_KEYS}"))
         return out
 
+    def _read_output_lines(self, info: ProcessInfo) -> List[str]:
+        log_path = info.log_path
+        if log_path is None:
+            return peek_process_output(info).splitlines() or ["(no output yet)"]
+        try:
+            st = log_path.stat()
+        except OSError:
+            return ["(no output yet)"]
+        cached = self._output_cache.get(info.process_id)
+        if (
+            cached is not None
+            and cached[0] == log_path
+            and cached[1] == st.st_size
+            and cached[2] == st.st_mtime_ns
+        ):
+            return cached[3]
+        lines = peek_process_output(info).splitlines() or ["(no output yet)"]
+        self._output_cache[info.process_id] = (log_path, st.st_size, st.st_mtime_ns, lines)
+        return lines
+
     def _render_output(self, info: ProcessInfo, width: int, height: int) -> Fragments:
         state_style, state = _state(info)
         rule = "─" * max(1, width - 1)
         body_rows = max(1, height - 5)
-        lines = peek_process_output(info).splitlines() or ["(no output yet)"]
+        lines = self._read_output_lines(info)
         shown = [_fit(line, width - 2) for line in lines[-body_rows:]]
         confirm = self._confirm_prompt(width)
         footer = ("class:message", f" {confirm}") if confirm else ("class:hint", f" {OUTPUT_KEYS}")
