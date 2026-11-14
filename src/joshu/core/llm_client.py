@@ -470,10 +470,11 @@ class FallbackChatClient:
             for key, value in (("thinking", thinking), ("effort", effort), ("timeout", timeout))
             if value is not None
         }
-        shown = []
+        has_shown = False
 
         def show(delta: str) -> None:
-            shown.append(delta)
+            nonlocal has_shown
+            has_shown = True
             if on_text:
                 on_text(delta)
 
@@ -493,7 +494,7 @@ class FallbackChatClient:
             except LLMError as e:
                 # Once part of an answer is on screen, another endpoint would
                 # print a second one after it: report the failure instead
-                if not e.unavailable or shown:
+                if not e.unavailable or has_shown:
                     raise
                 logger.warning(f"Endpoint unavailable, trying the next one: {e}")
                 failures.append(str(e))

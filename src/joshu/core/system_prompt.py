@@ -133,8 +133,46 @@ def environment_block(cwd: Path) -> str:
     return "\n".join(lines)
 
 
+def _find_git_dir(cwd: Path) -> Optional[Path]:
+    """Locate the `.git` directory for `cwd` (following worktree `gitdir:` files), or None."""
+    try:
+        current = cwd.resolve()
+    except OSError:
+        return None
+    for directory in (current, *current.parents):
+        dot_git = directory / ".git"
+        if dot_git.is_dir():
+            return dot_git
+        if dot_git.is_file():
+            try:
+                first_line = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()[0]
+            except (OSError, IndexError):
+                return None
+            if first_line.startswith("gitdir:"):
+                raw = first_line[len("gitdir:") :].strip()
+                target = Path(raw)
+                if not target.is_absolute():
+                    target = (directory / target).resolve()
+                return target if target.is_dir() else None
+            return None
+    return None
+
+
 def _git_branch(cwd: Path) -> Optional[str]:
     """Current branch name, "" when detached, None when not a git repo."""
+    git_dir = _find_git_dir(cwd)
+    if git_dir is None:
+        return None
+    head_file = git_dir / "HEAD"
+    try:
+        head = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        head = ""
+    if head.startswith("ref: "):
+        ref = head[5:].strip()
+        return ref[len("refs/heads/") :] if ref.startswith("refs/heads/") else ref
+    if head and all(c in "0123456789abcdefABCDEF" for c in head):
+        return ""
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--abbrev-ref", "HEAD"],
