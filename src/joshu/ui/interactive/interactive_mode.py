@@ -7,11 +7,16 @@ from pathlib import Path
 from typing import Any, Optional
 
 try:
-    from prompt_toolkit.shortcuts import prompt
+    from prompt_toolkit.application.current import get_app_session
+    from prompt_toolkit.completion import ThreadedCompleter
+    from prompt_toolkit.shortcuts import PromptSession, prompt
 
     PROMPT_TOOLKIT_AVAILABLE = True
 except ImportError:
-    prompt = None
+    get_app_session = None  # type: ignore[assignment]
+    ThreadedCompleter = None  # type: ignore[assignment,misc]
+    PromptSession = None  # type: ignore[assignment,misc]
+    prompt = None  # type: ignore[assignment]
     PROMPT_TOOLKIT_AVAILABLE = False
 
 from joshu.core.config import get_config_manager
@@ -34,6 +39,7 @@ from .prompt import (
 
 # What the prompt returns when it was interrupted for a /loop run
 LOOP_DUE = object()
+_DEFAULT_PROMPT = prompt
 
 # The context use shows in the bar once it passes this many percent
 CONTEXT_SHOWN_FROM = 50
@@ -93,7 +99,9 @@ class InteractiveMode:
 
         self.context_provider = ContextProvider()
 
-        self.prompt_history = JsonHistory()
+        self.prompt_history = JsonHistory(max_entries=self.max_history_entries)
+        self._prompt_session: Optional[Any] = None
+        self._prompt_app_session: Optional[Any] = None
 
         # Vim keys only when enabled in config (vim_mode: true)
         self.vim_enabled = bool(self.config_manager.get("vim_mode", False))
@@ -471,6 +479,9 @@ class InteractiveMode:
 
         load_mcp_tools_in_background()
         warm_up_in_background()
+        completer = getattr(self, "command_completer", None)
+        if completer is not None and hasattr(completer, "warm_up_in_background"):
+            completer.warm_up_in_background()
 
     def _move_to_background(self) -> None:
         """Ctrl+B while a shell command runs: it continues in the background."""
@@ -624,8 +635,10 @@ class InteractiveMode:
                         break
                     continue
                 default, self.type_ahead = self.type_ahead, ""
-                user_input = prompt(
-                    lambda: prompt_message(vi_normal_mode(), self.multiline_mode),
+                completer = self.command_completer
+                if completer is not None and ThreadedCompleter is not None:
+                    completer = ThreadedCompleter(completer)
+                prompt_kwargs = dict(
                     bottom_toolbar=lambda: bottom_toolbar(
                         self.current_mode(),
                         self.model_label(),
@@ -637,8 +650,7 @@ class InteractiveMode:
                     default=default,
                     key_bindings=self.key_bindings,
                     style=self.style,
-                    completer=self.command_completer,
-                    history=self.prompt_history,
+                    completer=completer,
                     multiline=self.multiline_mode,
                     complete_while_typing=True,
                     vi_mode=self.vim_enabled,
@@ -647,6 +659,22 @@ class InteractiveMode:
                     # agents finish while the prompt waits
                     refresh_interval=1.0,
                 )
+                message_fn = lambda: prompt_message(vi_normal_mode(), self.multiline_mode)  # noqa: E731
+                if prompt is not _DEFAULT_PROMPT or PromptSession is None:
+                    user_input = prompt(
+                        message_fn,
+                        history=self.prompt_history,
+                        **prompt_kwargs,
+                    )
+                else:
+                    current_app_session = get_app_session() if get_app_session is not None else None
+                    if (
+                        self._prompt_session is None
+                        or self._prompt_app_session is not current_app_session
+                    ):
+                        self._prompt_session = PromptSession(history=self.prompt_history)
+                        self._prompt_app_session = current_app_session
+                    user_input = self._prompt_session.prompt(message_fn, **prompt_kwargs)
                 self._cancel_loop_timer()
                 if user_input is LOOP_DUE:
                     continue  # interrupted for a /loop run

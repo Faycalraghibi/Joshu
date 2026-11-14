@@ -79,6 +79,7 @@ TOOL_LABELS = {
 RESULT = "  ⎿  "
 RESULT_INDENT = "     "
 MAX_DIFF_LINES = 24
+MAX_EXPANDED_DIFF_LINES = 400
 MAX_OUTPUT_LINES = 4
 
 
@@ -560,27 +561,23 @@ class ConsoleAgentUI(AgentEvents):
         diff = str((data or {}).get("diff") or "")
         if not diff:
             return False
-        added = sum(
-            1 for line in diff.splitlines() if line.startswith("+") and not line.startswith("+++")
-        )
-        removed = sum(
-            1 for line in diff.splitlines() if line.startswith("-") and not line.startswith("---")
-        )
+        added, removed, total = _diff_stats(diff)
         path = _file_link(str(self._arguments.get("path", "")))
         self._result_line(
             f"Updated [bold]{path}[/bold] with [bold]{added}[/bold] "
             f"addition{'s' if added != 1 else ''} and [bold]{removed}[/bold] "
             f"removal{'s' if removed != 1 else ''}"
         )
-        self._print_diff(diff)
+        self._print_diff(diff, total=total)
         return True
 
-    def _print_diff(self, diff: str) -> None:
+    def _print_diff(self, diff: str, total: Optional[int] = None) -> None:
         """A diff, cut to MAX_DIFF_LINES (Ctrl+O shows all of it)."""
-        folded = not self.verbose and _diff_length(diff) > MAX_DIFF_LINES
+        length = _diff_length(diff) if total is None else total
+        folded = not self.verbose and length > MAX_DIFF_LINES
         if folded:
             self.expandable.append((self._call, Diff(diff)))
-        limit = MAX_DIFF_LINES if folded else _diff_length(diff)
+        limit = MAX_DIFF_LINES if folded else length
         self.console.print(Padding(render_diff(diff, limit, expandable=folded), (0, 0, 0, 5)))
 
     def _show_shell(self, output: str) -> bool:
@@ -827,7 +824,9 @@ class ConsoleAgentUI(AgentEvents):
                 overflow="ellipsis",
             )
             if isinstance(text, Diff):
-                self.console.print(Padding(render_diff(text, _diff_length(text)), (0, 0, 0, 5)))
+                self.console.print(
+                    Padding(render_diff(text, MAX_EXPANDED_DIFF_LINES), (0, 0, 0, 5))
+                )
             else:
                 self._print_full(text)
 
@@ -1031,6 +1030,20 @@ class Diff(str):
     """A diff kept for Ctrl+O: shown colored and in full."""
 
 
+def _diff_stats(diff: str) -> Tuple[int, int, int]:
+    """Single-pass (added, removed, total_body_lines) count for a unified diff."""
+    added = removed = total = 0
+    for line in diff.splitlines():
+        if line.startswith(("---", "+++", "@@")):
+            continue
+        total += 1
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    return added, removed, total
+
+
 def _diff_length(diff: str) -> int:
     """Lines render_diff shows (headers and hunk markers aside)."""
     return sum(1 for line in diff.splitlines() if not line.startswith(("---", "+++", "@@")))
@@ -1061,6 +1074,8 @@ def render_diff(diff: str, limit: int, expandable: bool = False) -> Any:
     Ctrl+O shows the rest).
     """
     theme = current_theme()
+    add_style = style(theme.diff_add)
+    remove_style = style(theme.diff_remove)
     add_row = f"on {theme.diff_add_bg}" if theme.diff_add_bg else None
     remove_row = f"on {theme.diff_remove_bg}" if theme.diff_remove_bg else None
     rows: List[Tuple[str, Text, Optional[str]]] = []
@@ -1085,10 +1100,10 @@ def render_diff(diff: str, limit: int, expandable: bool = False) -> Any:
         shown += 1
         if line.startswith("+"):
             new_no += 1
-            rows.append((str(new_no), Text("+ " + line[1:], style=_s("diff_add")), add_row))
+            rows.append((str(new_no), Text("+ " + line[1:], style=add_style), add_row))
         elif line.startswith("-"):
             old_no += 1
-            rows.append((str(old_no), Text("- " + line[1:], style=_s("diff_remove")), remove_row))
+            rows.append((str(old_no), Text("- " + line[1:], style=remove_style), remove_row))
         else:
             old_no += 1
             new_no += 1

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import threading
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple, Union
 
@@ -73,6 +75,26 @@ class JoshuCompleter(Completer):
         self._files: Optional[List[str]] = None
         self._file_index: Optional[List[Tuple[str, str, str]]] = None
         self._indexed_source: Optional[List[str]] = None
+        self._lock = threading.Lock()
+        self._warming = False
+
+    def warm_up_in_background(self) -> None:
+        """Scan and index project files off the UI thread so the first `@` doesn't stall."""
+        with self._lock:
+            if self._warming or self._file_index is not None:
+                return
+            self._warming = True
+
+        def _scan() -> None:
+            try:
+                self._indexed_files()
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._warming = False
+
+        threading.Thread(target=_scan, name="joshu-file-index", daemon=True).start()
 
     @property
     def commands(self) -> List[str]:
@@ -127,27 +149,65 @@ class JoshuCompleter(Completer):
 
     def _indexed_files(self) -> List[Tuple[str, str, str]]:
         files = self._list_files()
-        if (
-            self._file_index is None
-            or self._indexed_source is not files
-            or len(self._file_index) != len(files)
-        ):
-            index: List[Tuple[str, str, str]] = []
-            for path in files:
-                lower = path.lower()
-                index.append((path, lower, lower.rsplit("/", 1)[-1]))
+        with self._lock:
+            if (
+                self._file_index is not None
+                and self._indexed_source is files
+                and len(self._file_index) == len(files)
+            ):
+                return self._file_index
+        index: List[Tuple[str, str, str]] = []
+        for path in files:
+            lower = path.lower()
+            index.append((path, lower, lower.rsplit("/", 1)[-1]))
+        with self._lock:
             self._file_index = index
             self._indexed_source = files
-        return self._file_index
+        return index
 
     def _list_files(self) -> List[str]:
         if self._files is None:
-            self._files = list_project_files(self.root or Path.cwd())
+            scanned = list_project_files(self.root or Path.cwd())
+            with self._lock:
+                if self._files is None:
+                    self._files = scanned
         return self._files
+
+
+def _git_project_files(root: Path, limit: int) -> Optional[List[str]]:
+    """Fast file listing inside a git repo via `git ls-files`; None outside git."""
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-co", "--exclude-standard"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    found: List[str] = []
+    for raw in result.stdout.splitlines():
+        path = raw.strip().replace("\\", "/")
+        if not path:
+            continue
+        parts = path.split("/")
+        if any(part in SKIP_DIRS or part.startswith(".") for part in parts[:-1]):
+            continue
+        found.append(path)
+    found.sort()
+    return found[:limit]
 
 
 def list_project_files(root: Path, limit: int = MAX_FILES) -> List[str]:
     """Relative paths of files under `root` (POSIX separators), skipping build/VCS dirs."""
+    git_files = _git_project_files(root, limit)
+    if git_files is not None:
+        return git_files
     found: List[str] = []
     for directory, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
