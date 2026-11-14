@@ -88,6 +88,25 @@ def test_work_is_applied_to_the_working_tree(repo):
     assert (repo / "a.py").read_text(encoding="utf-8") == "A = 1\n"
 
 
+def test_clean_worktree_create_minimizes_git_spawns(repo, monkeypatch):
+    calls = []
+    real_run = subprocess.run
+
+    def counting_run(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and cmd and cmd[0] == "git":
+            calls.append(cmd[1:])
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(worktrees.subprocess, "run", counting_run)
+    wt = worktrees.create(repo, "fast")
+    try:
+        # Combined rev-parse + worktree add + status --porcelain (no diff/ls-files on clean repo)
+        assert len(calls) <= 3, f"expected <=3 git calls for clean create, got {calls}"
+        assert not any(c[0] in ("diff", "ls-files") for c in calls)
+    finally:
+        worktrees.remove(wt, delete_branch=True)
+
+
 def test_sub_agent_sees_uncommitted_work(repo):
     (repo / "a.py").write_text("A = 'uncommitted'\n", encoding="utf-8")
     (repo / "new.py").write_text("NEW = 1\n", encoding="utf-8")  # untracked
