@@ -96,3 +96,22 @@ def test_added_directory_is_searched(repo, extra_dir, is_git):
 
     assert result["success"]
     assert files(result) == ["lib.py"]
+
+
+def test_python_fallback_prunes_noise_dirs_and_skips_binaries(tmp_path):
+    filesystem_tools.set_workspace_root(tmp_path)
+    try:
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "app.py").write_text("NEEDLE = 1\n", encoding="utf-8")
+        (tmp_path / "src" / "blob.bin").write_bytes(b"\x00\x01NEEDLE\x02\x00")
+        for noise in (".venv", ".joshuvenv", "node_modules", "__pycache__"):
+            d = tmp_path / noise
+            d.mkdir()
+            (d / "noise.py").write_text("NEEDLE = 0\n", encoding="utf-8")
+
+        result = search_file_content_tool("NEEDLE")
+        assert result["success"]
+        assert result["method"] == "regex"
+        assert files(result) == ["src/app.py"]
+    finally:
+        filesystem_tools._workspace_root = None

@@ -925,15 +925,31 @@ def search_file_content_tool(
         if resolved.is_file():
             files_to_search = [resolved]
         else:
-            glob_pattern = file_pattern or "**/*"
-            files_to_search = list(resolved.glob(glob_pattern))
+            if (
+                file_pattern
+                and "/" not in file_pattern
+                and "\\" not in file_pattern
+                and "**" not in file_pattern
+            ):
+                glob_pattern = f"**/{file_pattern}"
+            else:
+                glob_pattern = file_pattern or "**/*"
+            matcher = _compile_glob(glob_pattern, case_sensitive=True)
+            files_to_search = [
+                resolved / rel for rel in _walk_files(resolved, glob_pattern) if matcher.match(rel)
+            ]
 
         for file_path in files_to_search:
             if not file_path.is_file() or is_protected(file_path.as_posix()):
                 continue
 
             try:
-                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                with open(file_path, "rb") as f:
+                    head = f.read(8192)
+                    if b"\x00" in head:
+                        continue
+                    raw = head + f.read()
+                content = raw.decode("utf-8", errors="ignore")
                 for i, line in enumerate(content.splitlines(), 1):
                     if regex.search(line):
                         matches.append(

@@ -392,6 +392,7 @@ def run_shell_command(
 _detachable = False
 _detach_requested = threading.Event()
 _foreground_running = threading.Event()
+_detach_wake = threading.Event()
 
 
 def set_detachable(enabled: bool) -> None:
@@ -405,6 +406,7 @@ def request_detach() -> bool:
     if not _foreground_running.is_set():
         return False
     _detach_requested.set()
+    _detach_wake.set()
     return True
 
 
@@ -465,13 +467,24 @@ def run_detachable(
         reader.start()
 
     _detach_requested.clear()
+    _detach_wake.clear()
     _foreground_running.set()
+
+    def _notify_exit() -> None:
+        process.wait()
+        _detach_wake.set()
+
+    threading.Thread(target=_notify_exit, daemon=True).start()
     deadline = time.monotonic() + timeout
     try:
-        while process.poll() is None:
+        while True:
+            _detach_wake.clear()
+            if process.poll() is not None:
+                break
             if _detach_requested.is_set():
                 return _detach(process, command, lock, buffers, sink)
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 _kill_process_tree(process)
                 return {
                     "success": False,
@@ -479,7 +492,7 @@ def run_detachable(
                     "exit_code": -1,
                     "command": command,
                 }
-            time.sleep(0.05)
+            _detach_wake.wait(timeout=remaining)
     finally:
         _foreground_running.clear()
         _detach_requested.clear()

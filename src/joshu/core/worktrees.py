@@ -86,6 +86,31 @@ def _git(cwd: Path, *args: str, input: Optional[str] = None, check: bool = True)
     return result.stdout
 
 
+_identity_cache: Dict[Path, List[str]] = {}
+_identity_lock = threading.Lock()
+
+
+def _repo_and_head(cwd: Path) -> Optional[tuple[Path, str]]:
+    """The repository's top level and HEAD commit in one git call, or None."""
+    try:
+        resolved = cwd.resolve()
+    except OSError:
+        return None
+    if not _has_git_ancestor(resolved):
+        return None
+    try:
+        out = _git(resolved, "rev-parse", "--show-toplevel", "--verify", "HEAD")
+    except WorktreeError:
+        return None
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    root = Path(lines[0]).resolve()
+    with _repo_root_lock:
+        _repo_root_cache[resolved] = (time.monotonic(), root)
+    return root, lines[1]
+
+
 def repo_root(cwd: Path) -> Optional[Path]:
     """The repository's top level, or None outside a git repository with commits."""
     try:
@@ -97,19 +122,8 @@ def repo_root(cwd: Path) -> Optional[Path]:
         cached = _repo_root_cache.get(resolved)
         if cached is not None and now - cached[0] < _REPO_ROOT_TTL:
             return cached[1]
-    if not _has_git_ancestor(resolved):
-        return None
-    try:
-        out = _git(resolved, "rev-parse", "--show-toplevel", "--verify", "HEAD")
-    except WorktreeError:
-        return None
-    lines = [line.strip() for line in out.splitlines() if line.strip()]
-    if not lines:
-        return None
-    root = Path(lines[0]).resolve()
-    with _repo_root_lock:
-        _repo_root_cache[resolved] = (time.monotonic(), root)
-    return root
+    info = _repo_and_head(resolved)
+    return info[0] if info is not None else None
 
 
 def worktrees_dir() -> Path:
@@ -120,15 +134,15 @@ def worktrees_dir() -> Path:
 
 def create(cwd: Path, label: str) -> Worktree:
     """A new worktree of the repository at `cwd`, on a new branch from HEAD."""
-    repo = repo_root(cwd)
-    if repo is None:
+    info = _repo_and_head(cwd)
+    if info is None:
         raise WorktreeError("editing sub-agents need a git repository with at least one commit")
+    repo, base = info
     slug = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:30] or "task"
     short = uuid.uuid4().hex[:6]
     branch = f"joshu/{slug}-{short}"
     path = worktrees_dir() / f"{repo.name}-{slug}-{short}"
     path.parent.mkdir(parents=True, exist_ok=True)
-    base = _git(repo, "rev-parse", "HEAD").strip()
     _git(repo, "worktree", "add", "-q", "-b", branch, str(path), base)
     worktree = Worktree(repo=repo, path=path.resolve(), branch=branch, base=base)
     try:
@@ -149,6 +163,9 @@ def _seed(worktree: Worktree) -> None:
     project as it is and its own work is the diff from there.
     """
     repo, path = worktree.repo, worktree.path
+    # Clean working tree: skip diff, untracked listing, and seed commit
+    if not _git(repo, "status", "--porcelain").strip():
+        return
     # As bytes: a text pipe would turn the patch's \n into \r\n on Windows
     patch = subprocess.run(
         ["git", "diff", "--binary", "HEAD"], cwd=repo, capture_output=True, check=True
@@ -173,7 +190,7 @@ def _seed(worktree: Worktree) -> None:
         return
     _git(
         path,
-        *_identity(path),
+        *_identity(repo),
         "commit",
         "-q",
         "--no-verify",
@@ -185,9 +202,19 @@ def _seed(worktree: Worktree) -> None:
 
 
 def _identity(cwd: Path) -> List[str]:
-    if _git(cwd, "config", "user.email", check=False).strip():
-        return []
-    return ["-c", "user.name=Joshu", "-c", "user.email=joshu@localhost"]
+    key = cwd.resolve()
+    with _identity_lock:
+        cached = _identity_cache.get(key)
+        if cached is not None:
+            return list(cached)
+    result = (
+        []
+        if _git(key, "config", "user.email", check=False).strip()
+        else ["-c", "user.name=Joshu", "-c", "user.email=joshu@localhost"]
+    )
+    with _identity_lock:
+        _identity_cache[key] = result
+    return list(result)
 
 
 def commit(worktree: Worktree, message: str) -> List[str]:
@@ -196,7 +223,7 @@ def commit(worktree: Worktree, message: str) -> List[str]:
     changed = _git(worktree.path, "diff", "--cached", "--name-only").split()
     if not changed:
         return []
-    _git(worktree.path, *_identity(worktree.path), "commit", "-q", "--no-verify", "-m", message)
+    _git(worktree.path, *_identity(worktree.repo), "commit", "-q", "--no-verify", "-m", message)
     return changed
 
 

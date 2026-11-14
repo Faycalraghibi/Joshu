@@ -179,3 +179,41 @@ def test_diagnostics_settle_is_tight(workspace):
     elapsed = time.monotonic() - started
     assert len(errors) == 1
     assert elapsed < 0.5
+
+
+def test_diagnostics_on_unchanged_file_returns_cached_without_stalling(workspace):
+    import time
+
+    manager = lsp.get_lsp_manager()
+    path = workspace / "shapes.py"
+    path.write_text("x = BAD\n", encoding="utf-8")
+    first = manager.diagnostics(path)
+    assert len(first) == 1
+
+    # Calling diagnostics again without changing the file must NOT stall for DIAGNOSTICS_TIMEOUT
+    started = time.monotonic()
+    second = manager.diagnostics(path)
+    elapsed = time.monotonic() - started
+    assert len(second) == 1
+    assert elapsed < 0.2
+
+
+def test_code_nav_caches_source_lines_per_file(workspace, monkeypatch):
+    from pathlib import Path
+
+    reads = []
+    real_read_text = Path.read_text
+
+    def counting_read_text(self, *args, **kwargs):
+        if self.name == "shapes.py":
+            reads.append(self)
+        return real_read_text(self, *args, **kwargs)
+
+    # Warm LSP document sync first so we only count code_nav formatting reads
+    code_nav_tool("references", "shapes.py", line=1, column=5)
+    reads.clear()
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    result = code_nav_tool("references", "shapes.py", line=1, column=5)
+    assert result["success"] and len(result["results"]) == 2
+    # 1 read in LSP sync + at most 1 read for all locations in shapes.py (not 1 per location)
+    assert len(reads) <= 2
