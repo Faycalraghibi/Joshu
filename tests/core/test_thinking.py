@@ -121,3 +121,12 @@ def test_auto_thinks_after_a_sub_agent_or_shell_result(tmp_path):
     make_agent(client, mode=PermissionMode.BYPASS, cwd=tmp_path).run("go")
     assert client.thinking == [True, True]
     assert json.dumps(client.thinking)
+
+
+def test_default_thinking_is_auto():
+    from joshu.core.config import DEFAULT_CONFIG, JoshuConfig
+
+    assert DEFAULT_CONFIG["thinking"] == "auto"
+    assert JoshuConfig().thinking == "auto"
+    agent = make_agent(RecordingClient([]))
+    assert agent.thinking == "auto"

@@ -58,6 +58,8 @@ from joshu.core.tool_registry import ToolSpec, load_builtin_tools
 
 logger = logging.getLogger(__name__)
 
+_UNSET: Any = object()
+
 SUBAGENT_MAX_TURNS = 25
 # Longest task_output(wait=true) waits for a background task
 BACKGROUND_WAIT_SECONDS = 600
@@ -451,6 +453,8 @@ class Agent:
         persist: bool = False,
         depth: int = 0,
         append_system_prompt: Optional[str] = None,
+        _repo_map_text: Any = _UNSET,
+        _subagents: Optional[Dict[str, SubagentSpec]] = None,
     ) -> None:
         """
         Args:
@@ -539,7 +543,9 @@ class Agent:
         self.auto_memory = False
         if is_subagent and depth < _max_subagent_depth(config):
             # A sub-agent may delegate in turn (to read-only sub-agents only)
-            self.subagents = discover_subagents(self.cwd)
+            self.subagents = (
+                dict(_subagents) if _subagents is not None else discover_subagents(self.cwd)
+            )
             self._local_tools["task"] = self._make_task_tool()
         if not is_subagent:
             self.subagents = discover_subagents(self.cwd)
@@ -568,10 +574,12 @@ class Agent:
         self.trace: List[Dict[str, Any]] = []
         self._thinking_now = True
         self.last_verification: Optional[str] = None  # "passed" / "failed" this request
-        self.thinking = str(config.get("thinking", "on") or "on").strip().lower()
+        self.thinking = str(config.get("thinking", "auto") or "auto").strip().lower()
         self.retry_broken_replies = bool(config.get("retry_broken_replies", True))
         # Set when a request edits a file or runs a command (see _start)
         self._changed_this_request = False
+        if _repo_map_text is not _UNSET:
+            self._repo_map_text: Optional[str] = _repo_map_text
 
         self._system_prompt_override = system_prompt
         self._append_system_prompt = (append_system_prompt or "").strip()
@@ -597,6 +605,7 @@ class Agent:
         self._think_hard = False  # the request asked for more thinking (THINK_HARD)
         self._request_text = ""  # the user's current request (for the auto mode review)
         self._auto_client: Optional[ChatClient] = None
+        self._auto_review_cache: Dict[tuple, Any] = {}
         if not is_subagent and self.permissions.reviewer is None:
             self.permissions.reviewer = self._review_action
         # Sub-agents started with task(background=true), by id
@@ -731,6 +740,7 @@ class Agent:
         self._initial_title = ""
         self._tools_cache_key = None
         self._tools_cache = None
+        self._auto_review_cache.clear()
         self._broken_edits = {}
         self._verify_off = False
 
@@ -882,6 +892,7 @@ class Agent:
             self._initial_title = " ".join(prompt.split())[:100]
         self._think_hard = bool(THINK_HARD.search(prompt))
         self._request_text = prompt
+        self._auto_review_cache.clear()
         self.checkpoints.begin(prompt, self._request_count)
         content = prompt
         notes = list(self._pending_notes)
@@ -1112,10 +1123,52 @@ class Agent:
                 return False
         return True
 
+    def _prewarm_parallel_reviews(self, calls: List[ToolCall]) -> None:
+        """In auto mode, review approval-requiring parallel calls concurrently into the cache."""
+        if (
+            self.permissions.mode != PermissionMode.AUTO
+            or self.permissions.reviewer is None
+            or len(calls) < 2
+        ):
+            return
+        from concurrent.futures import ThreadPoolExecutor
+
+        from joshu.core.tool_repair import repair_arguments
+
+        to_review: List[Tuple[str, Dict[str, Any]]] = []
+        seen_keys: Set[tuple] = set()
+        for call in calls:
+            spec = self._find_tool(call.name)
+            if spec is None or not spec.requires_approval:
+                continue
+            try:
+                arguments = repair_arguments(call.arguments)
+            except ValueError:
+                continue
+            if (
+                self.permissions.rules.denies(spec.name, arguments) is not None
+                or self.permissions.rules.allows(spec.name, arguments) is not None
+                or self.permissions._is_always_allowed(spec.name, arguments)
+            ):
+                continue
+            key = self._review_cache_key(spec.name, arguments)
+            if key in seen_keys or key in self._auto_review_cache:
+                continue
+            seen_keys.add(key)
+            to_review.append((spec.name, arguments))
+
+        if len(to_review) < 2:
+            return
+        with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_TOOLS, len(to_review))) as pool:
+            futures = [pool.submit(self._review_action, name, args) for name, args in to_review]
+            for future in futures:
+                future.result()
+
     def _run_parallel(self, calls: List[ToolCall]) -> None:
         """Run read-only calls concurrently; results are shown and recorded in order."""
         from concurrent.futures import ThreadPoolExecutor
 
+        self._prewarm_parallel_reviews(calls)
         prepared = [self._prepare(call) for call in calls]
         runnable = [p for p in prepared if not isinstance(p, str)]
         self.events.on_parallel_start(len(runnable))
@@ -1755,16 +1808,20 @@ class Agent:
         if self.thinking != "auto":
             return True
         results = []
+        preceding = None
         for message in reversed(self.messages):
-            if message.get("role") != "tool":
-                break
-            results.append(message)
-        if not results:
+            if message.get("role") == "tool":
+                results.append(message)
+                continue
+            if message.get("role") == "assistant":
+                preceding = message
+            break
+        if not results or preceding is None:
             return True
-        names = {}
-        for message in self.messages:
-            for call in message.get("tool_calls") or []:
-                names[call.get("id")] = (call.get("function") or {}).get("name", "")
+        names = {
+            call.get("id"): (call.get("function") or {}).get("name", "")
+            for call in preceding.get("tool_calls") or []
+        }
         return not all(
             names.get(m.get("tool_call_id")) in EXPLORE_TOOLS and not _tool_failed(m.get("content"))
             for m in results
@@ -2387,11 +2444,21 @@ class Agent:
             requires_approval=False,
         )
 
+    def _review_cache_key(self, tool_name: str, arguments: Dict[str, Any]) -> tuple:
+        return (
+            self._request_text,
+            tool_name,
+            json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str),
+        )
+
     def _review_action(self, tool_name: str, arguments: Dict[str, Any]) -> Any:
         """Auto mode: ask a model whether this action may run (joshu.core.auto_mode)."""
         from joshu.core.auto_mode import review_action
 
+        cache_key = self._review_cache_key(tool_name, arguments)
         with self._usage_lock:  # parallel calls may review at the same time
+            if cache_key in self._auto_review_cache:
+                return self._auto_review_cache[cache_key]
             if self._auto_client is None:
                 model = str(get_config_manager().get("auto_mode_model", "") or "")
                 try:
@@ -2399,7 +2466,7 @@ class Agent:
                 except LLMError as e:
                     logger.warning(f"auto_mode_model unusable ({e}); reviewing with the main model")
                     self._auto_client = self.client
-        return review_action(
+        review = review_action(
             self._auto_client,
             self._request_text,
             tool_name,
@@ -2407,6 +2474,10 @@ class Agent:
             str(self.cwd),
             on_usage=self._add_cost,
         )
+        if review is not None:
+            with self._usage_lock:
+                self._auto_review_cache[cache_key] = review
+        return review
 
     def _make_exit_plan_tool(self) -> ToolSpec:
         def exit_plan_mode(plan: str) -> str:
@@ -2593,6 +2664,7 @@ class Agent:
         workspace: Optional[Path] = None,
         quiet: bool = False,
     ) -> "Agent":
+        same_cwd = workspace is None
         return Agent(
             client=client or self.client,
             permissions=permissions,
@@ -2611,6 +2683,8 @@ class Agent:
             workspace=workspace,
             stream=False,
             depth=self.depth + 1,
+            _repo_map_text=self._repo_map() if same_cwd else _UNSET,
+            _subagents=self.subagents if same_cwd else None,
         )
 
     def _make_defined_subagent(
