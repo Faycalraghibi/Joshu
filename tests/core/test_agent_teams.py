@@ -183,7 +183,7 @@ def test_the_team_command(tmp_path, monkeypatch):
     wait_idle(team, 5)
     mode.agent = MagicMock(team=team)
     printed = []
-    with patch("joshu.ui.interactive.commands_more._console") as console:
+    with patch("joshu.ui.interactive.commands_runtime._console") as console:
         console.return_value.print.side_effect = lambda *a, **k: printed.append(str(a[0]))
         mode.command_handler.handle_slash_command("/team")
         mode.command_handler.handle_slash_command("/team dev please add tests")
