@@ -471,7 +471,8 @@ def run_detachable(
     _foreground_running.set()
 
     def _notify_exit() -> None:
-        process.wait()
+        if hasattr(process, "wait"):
+            process.wait()
         _detach_wake.set()
 
     threading.Thread(target=_notify_exit, daemon=True).start()
