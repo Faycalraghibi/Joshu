@@ -76,7 +76,9 @@ def start_interactive_mode(*args: Any, **kwargs: Any) -> Any:
 # Initialize app and console
 app = typer.Typer(no_args_is_help=True)
 mcp_app = typer.Typer(help="Manage MCP server integrations.")
+ide_app = typer.Typer(help="Manage IDE / VS Code companion integration.", no_args_is_help=True)
 app.add_typer(mcp_app, name="mcp")
+app.add_typer(ide_app, name="ide")
 
 from .cli_jobs import jobs_app  # noqa: E402
 from .cli_models import models_app, providers_app, use  # noqa: E402
@@ -1002,6 +1004,112 @@ def mcp_disconnect_cmd(
 def mcp_discover_cmd() -> None:
     """Discover and list tools from all connected MCP servers."""
     _get_handler("mcp_discover")()
+
+
+def _print_ide_result(result: Any) -> None:
+    """Render a CommandActionReturn from joshu.commands.ide to the console."""
+    from joshu.commands.types import ErrorActionReturn, MessageActionReturn
+
+    if isinstance(result, ErrorActionReturn):
+        console.print(f"[red]{result.error_message}[/red]")
+        raise typer.Exit(code=1)
+    if isinstance(result, MessageActionReturn):
+        console.print(result.message)
+
+
+# IDE Subcommands
+@ide_app.command("status")
+def ide_status_cmd() -> None:
+    """Show IDE server connection status."""
+    from joshu.commands.ide import ide_status
+
+    _print_ide_result(ide_status())
+
+
+@ide_app.command("context")
+def ide_context_cmd() -> None:
+    """Display current IDE editor context."""
+    from joshu.commands.ide import ide_context
+
+    _print_ide_result(ide_context())
+
+
+@ide_app.command("enable")
+def ide_enable_cmd(
+    workspace: Optional[str] = typer.Option(
+        None, "--workspace", "-w", help="Workspace directory path."
+    ),
+) -> None:
+    """Enable IDE integration and start the local IDE server."""
+    from joshu.commands.ide import ide_enable
+
+    _print_ide_result(ide_enable(workspace_path=workspace))
+
+
+@ide_app.command("disable")
+def ide_disable_cmd() -> None:
+    """Disable IDE integration and stop the local IDE server."""
+    from joshu.commands.ide import ide_disable
+
+    _print_ide_result(ide_disable())
+
+
+@ide_app.command("install")
+def ide_install_cmd() -> None:
+    """Install the Joshu VS Code companion extension."""
+    from joshu.commands.ide import ide_install
+
+    _print_ide_result(ide_install())
+
+
+@ide_app.command("start")
+def ide_start_cmd(
+    workspace: Optional[str] = typer.Option(
+        None, "--workspace", "-w", help="Workspace directory path."
+    ),
+    host: str = typer.Option("127.0.0.1", "--host", help="Host address to bind."),
+    port: int = typer.Option(0, "--port", help="Port to listen on (0 for dynamic)."),
+) -> None:
+    """Start the local IDE server."""
+    from joshu.commands.ide import ide_start
+
+    _print_ide_result(ide_start(workspace_path=workspace, host=host, port=port))
+
+
+@ide_app.command("serve")
+def ide_serve_cmd(
+    workspace: Optional[str] = typer.Option(
+        None, "--workspace", "-w", help="Workspace directory path."
+    ),
+    host: str = typer.Option("127.0.0.1", "--host", help="Host address to bind."),
+    port: int = typer.Option(0, "--port", help="Port to listen on (0 for dynamic)."),
+) -> None:
+    """Run the local IDE server in the foreground until interrupted."""
+    import asyncio
+    import os
+    import threading
+
+    from joshu.ide.server import get_ide_server
+
+    server = get_ide_server()
+    server.config.workspace_path = workspace or os.getcwd()
+    server.config.host = host
+    server.config.port = port
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        bound_port = loop.run_until_complete(server.start())
+        console.print(
+            f"IDE server listening on http://{host}:{bound_port} "
+            f"(workspace: {server.config.workspace_path}). Press Ctrl+C to stop."
+        )
+        threading.Event().wait()
+    except KeyboardInterrupt:
+        console.print("\nStopping IDE server...")
+    finally:
+        loop.run_until_complete(server.stop())
+        loop.close()
 
 
 def _ensure_utf8_output() -> None:

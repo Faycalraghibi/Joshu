@@ -236,19 +236,21 @@ class IDEServer:
 
     def _update_context(self, data: Dict[str, Any]) -> None:
         """Update IDE context from incoming data."""
-        if "workspace_path" in data:
-            self.context.workspace_path = data["workspace_path"]
-        if "recent_files" in data:
-            self.context.recent_files = data["recent_files"][:10]  # Limit to 10
-        if "active_file" in data:
-            self.context.active_file = data["active_file"]
-        if "cursor_position" in data:
-            pos = data["cursor_position"]
+        if "workspace_path" in data or "workspacePath" in data:
+            self.context.workspace_path = data.get("workspace_path", data.get("workspacePath", ""))
+        if "recent_files" in data or "recentFiles" in data:
+            recent = data.get("recent_files", data.get("recentFiles", []))
+            self.context.recent_files = list(recent)[:10]  # Limit to 10
+        if "active_file" in data or "activeFile" in data:
+            self.context.active_file = data.get("active_file", data.get("activeFile"))
+        if "cursor_position" in data or "cursorPosition" in data:
+            pos = data.get("cursor_position") or data.get("cursorPosition") or {}
             self.context.cursor_line = pos.get("line", 0)
             self.context.cursor_column = pos.get("column", 0)
-        if "selected_text" in data:
+        if "selected_text" in data or "selectedText" in data:
             # Limit selected text to 16KB
-            self.context.selected_text = data["selected_text"][:16384]
+            selected = data.get("selected_text", data.get("selectedText", "")) or ""
+            self.context.selected_text = selected[:16384]
 
         self.context.updated_at = datetime.now().isoformat()
         self._emit("context_update", self.context)

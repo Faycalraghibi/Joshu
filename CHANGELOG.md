@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- IDE integration CLI and interactive commands: wired `joshu ide` (`status`, `context`, `enable`, `disable`, `install`, `start`, `serve`) in the CLI with lazy imports and `/ide` in interactive mode, aligned VS Code companion context payloads with `IDEServer`'s snake_case schema and Bearer token auth, and updated `docs/ide-integration.md`.
 - Native Anthropic Messages API provider (`src/joshu/core/anthropic_client.py`, `AnthropicChatClient`): talks directly to `/v1/messages` over `httpx` with SSE streaming, tool-use/tool-result and multimodal image translation, prompt-cache breakpoints on system/tools/rolling last message, extended thinking with signed-block round-tripping, cache-token usage accounting, and native `/v1/models` listing; wired into `providers.py` (`protocol: "anthropic"`) and `create_chat_client()`.
 
 ### Changed

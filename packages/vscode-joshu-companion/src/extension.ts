@@ -16,15 +16,16 @@ import * as os from 'os';
 interface ServerInfo {
   port: number;
   token: string;
-  workspacePath: string;
+  workspace_path?: string;
+  workspacePath?: string;
 }
 
 interface IdeContext {
-  workspacePath: string;
-  recentFiles: { path: string; language: string; isActive: boolean }[];
-  activeFile: string | null;
-  cursorPosition: { line: number; column: number } | null;
-  selectedText: string;
+  workspace_path: string;
+  recent_files: { path: string; language: string; is_active: boolean }[];
+  active_file: string | null;
+  cursor_position: { line: number; column: number } | null;
+  selected_text: string;
 }
 
 let serverInfo: ServerInfo | null = null;
@@ -145,15 +146,15 @@ function buildContext(): IdeContext {
   }
 
   return {
-    workspacePath: workspaceFolder?.uri.fsPath || '',
-    recentFiles: recentFiles.slice(0, MAX_RECENT_FILES).map(f => ({
+    workspace_path: workspaceFolder?.uri.fsPath || '',
+    recent_files: recentFiles.slice(0, MAX_RECENT_FILES).map(f => ({
       path: f,
       language: '',
-      isActive: f === activeFile
+      is_active: f === activeFile
     })),
-    activeFile,
-    cursorPosition,
-    selectedText
+    active_file: activeFile,
+    cursor_position: cursorPosition,
+    selected_text: selectedText
   };
 }
 
