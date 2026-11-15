@@ -1,28 +1,25 @@
 # IDE Integration
 
-> **Not available yet.** The pieces described here exist (an IDE server in
-> `joshu.ide` and a VS Code companion prototype in
-> `packages/vscode-joshu-companion`), but they are not connected: the
-> `joshu ide` commands below are not registered in the CLI, and the agent does
-> not send its edits as diff proposals. This page describes the planned
-> design. To use Joshu from VS Code today, run `joshu` in its integrated
-> terminal.
-
-Joshu integrates with IDEs like VS Code to provide contextual awareness and interactive features.
+Joshu integrates with IDEs like VS Code via a local HTTP IDE server (`joshu.ide`) and the VS Code companion extension (`packages/vscode-joshu-companion`).
 
 ## Features
 
 | Feature | Description |
 |---------|-------------|
 | **Editor Context** | Access open files, cursor position, selected text |
-| **Native Diffing** | View proposed changes in IDE's diff viewer |
+| **Native Diffing** | HTTP diff proposal API (`/diff/propose`, `/diff/pending`) for IDE viewers |
 | **CLI Launch** | Start Joshu sessions from the IDE |
 
-## CLI Commands
+## CLI & Interactive Commands
 
 ```bash
-# Start the IDE server
+# Run the IDE server in the foreground (recommended for VS Code)
+joshu ide serve [--host 127.0.0.1] [--port 0]
+
+# Start / enable or stop / disable the IDE server
 joshu ide start
+joshu ide enable
+joshu ide disable
 
 # Check connection status
 joshu ide status
@@ -30,9 +27,11 @@ joshu ide status
 # Display current IDE context
 joshu ide context
 
-# Install VS Code extension
+# Install VS Code companion extension
 joshu ide install
 ```
+
+In interactive mode, use `/ide [status | context | enable | disable | install]`.
 
 ## Architecture
 

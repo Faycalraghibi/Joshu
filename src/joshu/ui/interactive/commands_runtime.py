@@ -251,6 +251,21 @@ class RuntimeCommands:
         console.print(f"Added {directory} for this session.", highlight=False)
         return True
 
+    def cmd_ide(self, arg: str = "") -> bool:
+        """/ide [status|context|enable|disable|install]: manage IDE companion integration."""
+        from joshu.commands.ide import handle_ide_command
+        from joshu.commands.types import ErrorActionReturn, MessageActionReturn
+
+        parts = arg.split()
+        sub = parts[0] if parts else "status"
+        result = handle_ide_command(sub, parts[1:])
+        console = _console()
+        if isinstance(result, ErrorActionReturn):
+            console.print(f"[red]{result.error_message}[/red]")
+        elif isinstance(result, MessageActionReturn):
+            console.print(result.message)
+        return True
+
     def cmd_review(self, arg: str = "") -> bool:
         mode = self.interactive_mode
         if not mode._ensure_agent():

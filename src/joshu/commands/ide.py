@@ -15,7 +15,7 @@ import logging
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 from joshu.commands.types import (
     CommandActionReturn,
@@ -129,12 +129,18 @@ def ide_context() -> CommandActionReturn:
         )
 
 
-def ide_start(workspace_path: Optional[str] = None) -> CommandActionReturn:
+def ide_start(
+    workspace_path: Optional[str] = None,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> CommandActionReturn:
     """
     Start the IDE server.
 
     Args:
         workspace_path: Optional workspace path.
+        host: Host interface to bind (default: 127.0.0.1).
+        port: Port to listen on (0 for dynamic assignment).
 
     Returns:
         CommandActionReturn with result.
@@ -152,16 +158,21 @@ def ide_start(workspace_path: Optional[str] = None) -> CommandActionReturn:
 
         workspace = workspace_path or os.getcwd()
         server.config.workspace_path = workspace
+        server.config.host = host
+        server.config.port = port
 
         # Run in background
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        port = loop.run_until_complete(server.start())
+        try:
+            bound_port = loop.run_until_complete(server.start())
+        finally:
+            loop.close()
 
         return MessageActionReturn(
-            message=f"✓ IDE server started on port {port}\n\nWorkspace: {workspace}",
+            message=f"✓ IDE server started on port {bound_port}\n\nWorkspace: {workspace}",
             message_type="success",
-            metadata={"port": port, "workspace": workspace},
+            metadata={"port": bound_port, "workspace": workspace},
         )
 
     except Exception as e:
@@ -169,6 +180,47 @@ def ide_start(workspace_path: Optional[str] = None) -> CommandActionReturn:
         return ErrorActionReturn(
             error_message=f"Failed to start IDE server: {e}",
             error_code="START_FAILED",
+            recoverable=True,
+        )
+
+
+def ide_enable(
+    workspace_path: Optional[str] = None,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> CommandActionReturn:
+    """Enable IDE integration by starting the IDE server if not already running."""
+    return ide_start(workspace_path=workspace_path, host=host, port=port)
+
+
+def ide_disable() -> CommandActionReturn:
+    """Disable IDE integration by stopping the running IDE server in this process."""
+    try:
+        from joshu.ide.server import get_ide_server
+
+        server = get_ide_server()
+        if not server.is_running:
+            return MessageActionReturn(
+                message="IDE server is not running.",
+                message_type="info",
+            )
+
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(server.stop())
+        finally:
+            loop.close()
+
+        return MessageActionReturn(
+            message="IDE server stopped.",
+            message_type="success",
+        )
+    except Exception as e:
+        logger.error(f"IDE disable failed: {e}")
+        return ErrorActionReturn(
+            error_message=f"Failed to stop IDE server: {e}",
+            error_code="STOP_FAILED",
             recoverable=True,
         )
 
@@ -251,3 +303,26 @@ def ide_install() -> CommandActionReturn:
             error_code="INSTALL_FAILED",
             recoverable=True,
         )
+
+
+def handle_ide_command(
+    subcommand: str = "status", args: Optional[List[str]] = None
+) -> CommandActionReturn:
+    """Dispatch `/ide` or `joshu ide` subcommands."""
+    sub = (subcommand or "status").strip().lower()
+    extra = args or []
+    if sub == "status":
+        return ide_status()
+    if sub == "context":
+        return ide_context()
+    if sub in ("enable", "start"):
+        workspace = extra[0] if extra else None
+        return ide_enable(workspace_path=workspace)
+    if sub in ("disable", "stop"):
+        return ide_disable()
+    if sub == "install":
+        return ide_install()
+    return MessageActionReturn(
+        message="Usage: /ide [status | context | enable | disable | install]",
+        message_type="info",
+    )

@@ -120,6 +120,12 @@ COMMANDS: List[SlashCommand] = [
     SlashCommand("subagent", "Run a sub-agent on a task yourself", "Project", "<name> <task>"),
     SlashCommand("commands", "List custom commands", "Project"),
     SlashCommand("mcp", "MCP servers and their tools", "Project"),
+    SlashCommand(
+        "ide",
+        "IDE integration (status, context, enable, disable, install)",
+        "Project",
+        "[status|context|enable|disable|install]",
+    ),
     SlashCommand("search", "Search the web", "Project", "<query>"),
     SlashCommand(
         "security-review", "Review the current changes for security issues", "Project", "[focus]"
