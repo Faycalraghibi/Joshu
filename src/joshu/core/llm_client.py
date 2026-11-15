@@ -110,12 +110,17 @@ class AssistantTurn:
     tool_calls: List[ToolCall] = field(default_factory=list)
     finish_reason: Optional[str] = None
     usage: Dict[str, int] = field(default_factory=dict)
+    # Signed reasoning blocks (Anthropic extended thinking) that have to go back
+    # with the tool results; never sent to other providers (see wire_messages)
+    thinking_blocks: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_message_dict(self) -> Dict[str, Any]:
         """Format as an assistant message for the conversation history."""
         message: Dict[str, Any] = {"role": "assistant", "content": self.content or ""}
         if self.tool_calls:
             message["tool_calls"] = [tc.to_message_dict() for tc in self.tool_calls]
+        if self.thinking_blocks:
+            message["_thinking_blocks"] = self.thinking_blocks
         return message
 
 
@@ -436,7 +441,7 @@ class FallbackChatClient:
     that answers becomes the preferred one for later requests.
     """
 
-    def __init__(self, clients: List[OpenAIChatClient]) -> None:
+    def __init__(self, clients: List[Any]) -> None:
         if not clients:
             raise ValueError("FallbackChatClient needs at least one client")
         self.clients = list(clients)
@@ -599,7 +604,7 @@ def create_chat_client(
         )
 
     effective_retries = min(retries, 1) if len(targets) > 1 else retries
-    clients: List[OpenAIChatClient] = []
+    clients: List[Any] = []
     for index, (target_provider, target_model, ctx_window) in enumerate(targets):
         try:
             client = _client_for_provider(
@@ -628,8 +633,8 @@ def _client_for_provider(
     model: Optional[str],
     timeout: float = DEFAULT_REQUEST_TIMEOUT,
     retries: int = DEFAULT_REQUEST_RETRIES,
-) -> OpenAIChatClient:
-    """OpenAI-compatible client for one provider."""
+) -> Any:
+    """The client for one provider: native Anthropic, or OpenAI-compatible."""
     from joshu.core.prompt_cache import model_wants_breakpoints
 
     model = model or provider.default_model
@@ -644,6 +649,19 @@ def _client_for_provider(
         where = f"set {provider.api_key_env}" if provider.api_key_env else "set api_key"
         raise LLMError(f"Provider '{provider.name}' needs an API key: {where}.")
 
+    if getattr(provider, "protocol", "openai") == "anthropic":
+        from joshu.core.anthropic_client import AnthropicChatClient
+
+        return AnthropicChatClient(
+            base_url=provider.base_url,
+            api_key=api_key or "",
+            model=model,
+            extra_headers=dict(provider.headers),
+            extra_body=dict(provider.request_options),
+            cache_breakpoints=model_wants_breakpoints(model, provider.cache_control_models),
+            timeout=timeout or DEFAULT_REQUEST_TIMEOUT,
+            max_retries=retries,
+        )
     return OpenAIChatClient(
         base_url=provider.base_url,
         api_key=api_key or "not-needed",
