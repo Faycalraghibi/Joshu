@@ -54,6 +54,7 @@ class KeyListener:
         actions: Optional[Dict[str, Callable[[], None]]] = None,
         on_submit: Optional[Callable[[str], bool]] = None,
         initial: str = "",
+        on_change: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         Args:
@@ -63,9 +64,11 @@ class KeyListener:
                 means it was handled (e.g. /btw) and the line is cleared
             initial: Text already typed (the prompt's, when a /loop run
                 interrupted it), to go on from
+            on_change: Called whenever the typed buffer or cursor changes
         """
         self.actions = actions or {}
         self.on_submit = on_submit
+        self.on_change = on_change
         self.interrupted = False
         self._typed: List[str] = list(initial)
         self._cursor = len(self._typed)  # where the next key goes in _typed
@@ -126,6 +129,7 @@ class KeyListener:
         while not self._stop.is_set():
             if not self._running.wait(timeout=POLL_SECONDS):
                 continue
+            changed = False
             with self._lock:
                 if not self._running.is_set() or self._stop.is_set():
                     continue
@@ -144,28 +148,55 @@ class KeyListener:
                     except Exception:  # a display toggle must never stop the request
                         pass
                     continue
-                self._add(key)
+                changed = self._add(key)
+            if changed and self.on_change is not None:
+                try:
+                    self.on_change()
+                except Exception:  # a display refresh must never stop the listener
+                    pass
 
-    def _add(self, key: str) -> None:
+    def _add(self, key: str) -> bool:
         typed = self._typed
         if key in ("\x08", "\x7f"):
             if self._cursor > 0:
                 self._cursor -= 1
                 typed.pop(self._cursor)
+                return True
+            return False
         elif key == DELETE:
             if self._cursor < len(typed):
                 typed.pop(self._cursor)
+                return True
+            return False
         elif key == LEFT:
-            self._cursor = max(0, self._cursor - 1)
+            new_cursor = max(0, self._cursor - 1)
+            if new_cursor != self._cursor:
+                self._cursor = new_cursor
+                return True
+            return False
         elif key == RIGHT:
-            self._cursor = min(len(typed), self._cursor + 1)
+            new_cursor = min(len(typed), self._cursor + 1)
+            if new_cursor != self._cursor:
+                self._cursor = new_cursor
+                return True
+            return False
         elif key in (HOME, CTRL_A):
-            self._cursor = 0
+            if self._cursor != 0:
+                self._cursor = 0
+                return True
+            return False
         elif key in (END, CTRL_E):
-            self._cursor = len(typed)
+            end = len(typed)
+            if self._cursor != end:
+                self._cursor = end
+                return True
+            return False
         elif key == CTRL_U:
-            typed.clear()
-            self._cursor = 0
+            if typed or self._cursor:
+                typed.clear()
+                self._cursor = 0
+                return True
+            return False
         elif key in ("\r", "\n"):
             line = "".join(typed).strip()
             if self.on_submit is not None and line:
@@ -176,12 +207,15 @@ class KeyListener:
                 if handled:
                     typed.clear()
                     self._cursor = 0
-                    return
+                    return True
             typed.append(" ")
             self._cursor = len(typed)
+            return True
         elif len(key) == 1 and key.isprintable():
             typed.insert(self._cursor, key)
             self._cursor += 1
+            return True
+        return False
 
     # --------------------------------------------------------------- terminal
 
