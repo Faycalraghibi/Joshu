@@ -158,6 +158,7 @@ class LSPClient:
         self._diagnostics_at: Dict[str, float] = {}
         self._documents: Dict[str, _Document] = {}
         self._alive = False
+        self._supports_pull_diagnostics = False
 
     # -------------------------------------------------------------- lifecycle
 
@@ -175,7 +176,7 @@ class LSPClient:
             raise LSPError(f"Could not start {self.argv[0]}: {e}") from e
         self._alive = True
         threading.Thread(target=self._reader, name=f"lsp-{self.language}", daemon=True).start()
-        self.request(
+        init_result = self.request(
             "initialize",
             {
                 "processId": os.getpid(),
@@ -185,6 +186,7 @@ class LSPClient:
                     "textDocument": {
                         "synchronization": {"didSave": True},
                         "publishDiagnostics": {"versionSupport": True},
+                        "diagnostic": {"dynamicRegistration": False},
                         "definition": {"linkSupport": True},
                         "references": {},
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
@@ -194,6 +196,8 @@ class LSPClient:
             },
             timeout=STARTUP_TIMEOUT,
         )
+        capabilities = (init_result or {}).get("capabilities") or {}
+        self._supports_pull_diagnostics = bool(capabilities.get("diagnosticProvider"))
         self.notify("initialized", {})
 
     def stop(self) -> None:
@@ -346,6 +350,27 @@ class LSPClient:
         self, path: Path, language_id: str, timeout: float = DIAGNOSTICS_TIMEOUT
     ) -> List[Diagnostic]:
         """The server's diagnostics for `path` after syncing its current content."""
+        if self._supports_pull_diagnostics:
+            uri, changed = self._sync_document(path, language_id)
+            if not changed:
+                with self._cond:
+                    if uri in self._diagnostics:
+                        return self._format_diagnostics(list(self._diagnostics[uri]))
+            reply = self.request(
+                "textDocument/diagnostic",
+                {"textDocument": {"uri": uri}},
+                timeout=timeout,
+            )
+            if isinstance(reply, dict) and reply.get("kind") == "unchanged":
+                with self._cond:
+                    raw = list(self._diagnostics.get(uri, []))
+            else:
+                raw = list(reply.get("items") or []) if isinstance(reply, dict) else []
+                with self._cond:
+                    self._diagnostics[uri] = raw
+                    self._diagnostics_at[uri] = time.monotonic()
+            return self._format_diagnostics(raw)
+
         uri = _normalize_uri(path_to_uri(path))
         text = path.read_text(encoding="utf-8", errors="replace")
         document = self._documents.get(uri)
@@ -397,6 +422,10 @@ class LSPClient:
                         break
                     self._cond.wait(wait_for)
                 raw = list(self._diagnostics.get(uri, []))
+        return self._format_diagnostics(raw)
+
+    @staticmethod
+    def _format_diagnostics(raw: List[Dict[str, Any]]) -> List[Diagnostic]:
         result = []
         for item in raw:
             start = (item.get("range") or {}).get("start") or {}
@@ -466,6 +495,47 @@ def _normalize_uri(uri: str) -> str:
         return uri
 
 
+def _detect_workspace_languages(
+    root: Path, candidates: List[str], max_files: int = 500
+) -> set[str]:
+    """Quick bounded scan of `root` to find which candidate languages have files."""
+    ext_to_lang: Dict[str, str] = {}
+    for lang in candidates:
+        for ext in LANGUAGES[lang][0]:
+            ext_to_lang[ext] = lang
+    skip = {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        ".joshuvenv",
+        "venv",
+        "dist",
+        "build",
+        "target",
+    }
+    found: set[str] = set()
+    scanned = 0
+    try:
+        for _dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith(".")]
+            for name in filenames:
+                scanned += 1
+                suffix = Path(name).suffix.lower()
+                lang = ext_to_lang.get(suffix)
+                if lang:
+                    found.add(lang)
+                    if len(found) == len(candidates):
+                        return found
+                if scanned >= max_files:
+                    return found
+    except OSError:
+        pass
+    return found
+
+
 # ------------------------------------------------------------------ manager
 
 
@@ -477,10 +547,55 @@ class LSPManager:
     settings: Any = None
     _clients: Dict[str, Optional[LSPClient]] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _warmup_thread: Optional[threading.Thread] = field(default=None, repr=False)
 
     @property
     def enabled(self) -> bool:
         return self.settings is not False
+
+    def warm_up_in_background(
+        self, languages: Optional[List[str]] = None
+    ) -> Optional[threading.Thread]:
+        """Start configured language servers for languages present in the workspace."""
+        if not self.enabled:
+            return None
+        candidates = [
+            lang
+            for lang in (languages if languages is not None else list(LANGUAGES))
+            if lang in LANGUAGES and find_command(lang, self.settings) is not None
+        ]
+        if not candidates:
+            return None
+        if languages is None:
+            present = _detect_workspace_languages(self.root, candidates)
+            candidates = [lang for lang in candidates if lang in present]
+            if not candidates:
+                return None
+
+        with self._lock:
+            pending = [
+                lang
+                for lang in candidates
+                if lang not in self._clients
+                or (self._clients[lang] is not None and not self._clients[lang].alive)
+            ]
+            if not pending:
+                return None
+            if self._warmup_thread is not None and self._warmup_thread.is_alive():
+                return self._warmup_thread
+
+            def _warm() -> None:
+                for lang in pending:
+                    with self._lock:
+                        existing = self._clients.get(lang)
+                        if lang in self._clients and (existing is None or existing.alive):
+                            continue
+                        self._clients[lang] = self._start(lang)
+
+            thread = threading.Thread(target=_warm, name="lsp-warmup", daemon=True)
+            self._warmup_thread = thread
+            thread.start()
+            return thread
 
     def client_for(self, path: Path) -> Optional[Tuple[LSPClient, str]]:
         """(client, languageId) for the file, starting the server if needed."""

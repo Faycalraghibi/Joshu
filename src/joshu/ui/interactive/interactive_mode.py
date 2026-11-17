@@ -482,6 +482,9 @@ class InteractiveMode:
         completer = getattr(self, "command_completer", None)
         if completer is not None and hasattr(completer, "warm_up_in_background"):
             completer.warm_up_in_background()
+        from joshu.core.lsp import get_lsp_manager
+
+        get_lsp_manager().warm_up_in_background()
 
     def _move_to_background(self) -> None:
         """Ctrl+B while a shell command runs: it continues in the background."""

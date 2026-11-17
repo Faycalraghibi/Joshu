@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Background-warmed LSP, LSP 3.17 pull diagnostics, and monorepo `repo_map` scaling: added `LSPManager.warm_up_in_background()` (wired into interactive startup) to pre-start matching configured language servers without blocking the first edit; added LSP 3.17 `textDocument/diagnostic` pull diagnostics when advertised via `capabilities.diagnosticProvider` (with automatic fallback to push diagnostics); and replaced `build_repo_map(..., mode="auto")`'s `None` bailout above `MAX_FILES` (400) with a compact, zero-AST directory-level overview capped to `MAX_CHARS`.
 - IDE integration CLI and interactive commands: wired `joshu ide` (`status`, `context`, `enable`, `disable`, `install`, `start`, `serve`) in the CLI with lazy imports and `/ide` in interactive mode, aligned VS Code companion context payloads with `IDEServer`'s snake_case schema and Bearer token auth, and updated `docs/ide-integration.md`.
 - Native Anthropic Messages API provider (`src/joshu/core/anthropic_client.py`, `AnthropicChatClient`): talks directly to `/v1/messages` over `httpx` with SSE streaming, tool-use/tool-result and multimodal image translation, prompt-cache breakpoints on system/tools/rolling last message, extended thinking with signed-block round-tripping, cache-token usage accounting, and native `/v1/models` listing; wired into `providers.py` (`protocol: "anthropic"`) and `create_chat_client()`.
 

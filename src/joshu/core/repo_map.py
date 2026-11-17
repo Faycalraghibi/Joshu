@@ -78,7 +78,7 @@ def project_files(root: Path, max_files: Optional[int] = None) -> List[Path]:
     except (OSError, subprocess.SubprocessError):
         pass
     files = []
-    limit = max_files if max_files is not None else MAX_FILES * 4
+    limit = max(max_files, MAX_FILES * 4) if max_files is not None else MAX_FILES * 4
     for directory, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
         for name in names:
@@ -143,13 +143,81 @@ def _python_definitions(text: str) -> List[str]:
     return names
 
 
+def _directory_overview(files: List[Path], max_chars: int = MAX_CHARS) -> Optional[str]:
+    """
+    Compact directory-level overview for large repos (> MAX_FILES) without any
+    file parsing: notable root files plus top-level and 2nd-level directory counts.
+    """
+    root_files: List[str] = []
+    top_counts: Dict[str, int] = {}
+    sub_counts: Dict[str, Dict[str, int]] = {}
+
+    for path in files:
+        parts = path.parts
+        if len(parts) == 1:
+            root_files.append(parts[0])
+            continue
+        top = parts[0]
+        top_counts[top] = top_counts.get(top, 0) + 1
+        if len(parts) >= 3:
+            sub = parts[1]
+            sub_map = sub_counts.setdefault(top, {})
+            sub_map[sub] = sub_map.get(sub, 0) + 1
+
+    header = (
+        f"Project map (directory overview, {len(files)} files; "
+        "use glob/search_file_content for details):"
+    )
+    lines: List[str] = []
+    if root_files:
+        shown_root = sorted(root_files)
+        if len(shown_root) > 15:
+            extra = len(shown_root) - 15
+            lines.append(", ".join(shown_root[:15]) + f", … +{extra} more root files")
+        else:
+            lines.append(", ".join(shown_root))
+
+    for top in sorted(top_counts):
+        count = top_counts[top]
+        unit = "file" if count == 1 else "files"
+        lines.append(f"{top}/ ({count} {unit})")
+        for sub, sub_count in sorted(sub_counts.get(top, {}).items()):
+            sub_unit = "file" if sub_count == 1 else "files"
+            lines.append(f"  {top}/{sub}/ ({sub_count} {sub_unit})")
+
+    if not lines:
+        return None
+
+    budget = max_chars - len(header) - 1
+    if budget <= 0:
+        return None
+    kept: List[str] = []
+    used = 0
+    for idx, line in enumerate(lines):
+        sep = 1 if kept else 0
+        if used + sep + len(line) > budget:
+            remaining = len(lines) - idx
+            suffix = f"… {remaining} more entries"
+            if kept and used + 1 + len(suffix) <= budget:
+                kept.append(suffix)
+            elif not kept:
+                return None
+            break
+        kept.append(line)
+        used += sep + len(line)
+
+    return f"{header}\n" + "\n".join(kept)
+
+
 def build_repo_map(root: Path, mode: str = "auto", max_chars: int = MAX_CHARS) -> Optional[str]:
-    """The map as a prompt section, or None (mode never, no files, or too big for auto)."""
+    """The map as a prompt section, or None (mode never, no files, or too small a budget)."""
     if mode == "never":
         return None
     files = project_files(root, max_files=MAX_FILES if mode == "auto" else None)
-    if not files or (mode == "auto" and len(files) > MAX_FILES):
+    if not files:
         return None
+    if mode == "auto" and len(files) > MAX_FILES:
+        return _directory_overview(files, max_chars=max_chars)
 
     ordered = sorted(files, key=lambda f: (f.parent.as_posix(), f.name))
     bare_lines: List[str] = []

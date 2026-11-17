@@ -61,7 +61,8 @@ def test_big_projects(tmp_path, monkeypatch):
     cut = build_repo_map(tmp_path, "always", max_chars=200)
     assert cut is not None and "more lines" in cut
     monkeypatch.setattr(repo_map, "MAX_FILES", 10)
-    assert build_repo_map(tmp_path) is None
+    overview = build_repo_map(tmp_path)
+    assert overview is not None and "directory overview" in overview
     assert build_repo_map(tmp_path, "always") is not None
 
 
@@ -107,9 +108,10 @@ def test_auto_mode_skips_parsing_when_layout_or_file_count_exceeds_limits(tmp_pa
     assert build_repo_map(tmp_path, mode="auto", max_chars=50) is None
     assert called == []
 
-    # File count exceeds MAX_FILES -> should bail before parsing any file
+    # File count exceeds MAX_FILES -> returns directory overview without parsing any file
     monkeypatch.setattr(repo_map, "MAX_FILES", 10)
-    assert build_repo_map(tmp_path, mode="auto") is None
+    overview = build_repo_map(tmp_path, mode="auto")
+    assert overview is not None and "directory overview" in overview
     assert called == []
 
 
@@ -177,3 +179,42 @@ def test_worktrees_repo_root_skips_git_outside_repo_and_caches(tmp_path, monkeyp
     monkeypatch.setattr(subprocess, "run", fail_run)
     assert worktrees.repo_root(tmp_path) is None
     assert calls == []
+
+
+def test_monorepo_over_max_files_returns_compact_directory_overview(tmp_path, monkeypatch):
+    project = tmp_path / "monorepo"
+    files = {
+        "README.md": "# Mono\n",
+        "pyproject.toml": "[project]\nname='mono'\n",
+    }
+    for i in range(150):
+        files[f"services/auth/mod_{i}.py"] = f"def auth_{i}(): pass\n"
+    for i in range(150):
+        files[f"services/billing/mod_{i}.py"] = f"def bill_{i}(): pass\n"
+    for i in range(120):
+        files[f"packages/ui/comp_{i}.ts"] = f"export function comp{i}() {{}}\n"
+    write(project, files)
+
+    parsed = []
+    monkeypatch.setattr(repo_map, "definitions", lambda p: parsed.append(p) or [])
+
+    overview = build_repo_map(project, mode="auto")
+    assert overview is not None
+    assert "directory overview" in overview
+    assert "422 files" in overview
+    assert "README.md" in overview
+    assert "pyproject.toml" in overview
+    assert "services/ (300 files)" in overview
+    assert "services/auth/ (150 files)" in overview
+    assert "services/billing/ (150 files)" in overview
+    assert "packages/ (120 files)" in overview
+    assert "packages/ui/ (120 files)" in overview
+    assert len(overview) <= repo_map.MAX_CHARS
+    assert parsed == []  # zero ast.parse / definitions calls
+
+    # Respects tighter max_chars cap
+    capped = build_repo_map(project, mode="auto", max_chars=220)
+    assert capped is not None and len(capped) <= 260
+
+    # mode="never" still returns None
+    assert build_repo_map(project, mode="never") is None
