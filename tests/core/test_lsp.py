@@ -217,3 +217,106 @@ def test_code_nav_caches_source_lines_per_file(workspace, monkeypatch):
     assert result["success"] and len(result["results"]) == 2
     # 1 read in LSP sync + at most 1 read for all locations in shapes.py (not 1 per location)
     assert len(reads) <= 2
+
+
+PULL_SERVER = textwrap.dedent(
+    r"""
+    import json, sys
+
+    docs = {}
+
+    def read():
+        length = None
+        while True:
+            line = sys.stdin.buffer.readline()
+            if not line:
+                sys.exit(0)
+            line = line.strip()
+            if not line:
+                break
+            if line.lower().startswith(b"content-length:"):
+                length = int(line.split(b":")[1])
+        return json.loads(sys.stdin.buffer.read(length))
+
+    def send(message):
+        body = json.dumps(message).encode()
+        sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        sys.stdout.buffer.flush()
+
+    while True:
+        message = read()
+        method = message.get("method")
+        params = message.get("params") or {}
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": message["id"],
+                  "result": {"capabilities": {"diagnosticProvider": {"interFileDependencies": False}}}})
+        elif method == "textDocument/didOpen":
+            td = params["textDocument"]
+            docs[td["uri"]] = td["text"]
+        elif method == "textDocument/didChange":
+            docs[params["textDocument"]["uri"]] = params["contentChanges"][0]["text"]
+        elif method == "textDocument/diagnostic":
+            uri = params["textDocument"]["uri"]
+            text = docs.get(uri, "")
+            items = [
+                {"range": {"start": {"line": i, "character": line.index("BAD")}, "end": {"line": i, "character": 0}},
+                 "severity": 1, "message": "BAD pull error", "source": "pull-fake"}
+                for i, line in enumerate(text.splitlines()) if "BAD" in line
+            ]
+            send({"jsonrpc": "2.0", "id": message["id"], "result": {"kind": "full", "items": items}})
+        elif method == "shutdown":
+            send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+        elif method == "exit":
+            sys.exit(0)
+        elif "id" in message:
+            send({"jsonrpc": "2.0", "id": message["id"], "result": None})
+    """
+)
+
+
+def test_pull_diagnostics_fast_path_returns_immediately(tmp_path):
+    import time
+
+    server = tmp_path / "pull_server.py"
+    server.write_text(PULL_SERVER, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    target = project / "app.py"
+    target.write_text("x = 1\n", encoding="utf-8")
+
+    manager = LSPManager(root=project, settings={"python": [sys.executable, str(server)]})
+    try:
+        # First call starts server and pulls clean diagnostics without waiting 8s for push
+        started = time.monotonic()
+        assert manager.diagnostics(target) == []
+        # Second call on edited file pulls error immediately (no DIAGNOSTICS_SETTLE sleep)
+        target.write_text("y = BAD\n", encoding="utf-8")
+        t1 = time.monotonic()
+        errors = manager.diagnostics(target)
+        pull_elapsed = time.monotonic() - t1
+        assert [(e.line, e.column, e.message) for e in errors] == [(1, 5, "BAD pull error")]
+        assert pull_elapsed < 0.3
+        assert time.monotonic() - started < 5.0
+    finally:
+        manager.stop()
+
+
+def test_warm_up_in_background_starts_matching_server_and_noops_when_unconfigured(workspace):
+    # Disabled manager is a no-op
+    disabled = LSPManager(root=workspace, settings=False)
+    assert disabled.warm_up_in_background() is None
+
+    # No matching/configured servers is a no-op
+    none_configured = LSPManager(
+        root=workspace,
+        settings={"python": "", "typescript": "", "go": "", "rust": ""},
+    )
+    assert none_configured.warm_up_in_background() is None
+
+    # Configured server for .py in workspace starts in background daemon thread
+    manager = lsp.get_lsp_manager()
+    assert not manager.status()["python"].startswith("running")
+    thread = manager.warm_up_in_background()
+    assert thread is not None and thread.daemon
+    thread.join(timeout=10)
+    assert manager.status()["python"].startswith("running")
