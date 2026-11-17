@@ -377,6 +377,7 @@ class InteractiveMode:
             {CTRL_O: self.agent_ui.toggle_verbose, CTRL_B: self._move_to_background},
             on_submit=self._submit_while_running,
             initial=self.type_ahead,  # typed before a /loop run interrupted the prompt
+            on_change=self.agent_ui.refresh_live,
         )
         self.type_ahead = ""
         from joshu.ui import agent_ui as agent_ui_module

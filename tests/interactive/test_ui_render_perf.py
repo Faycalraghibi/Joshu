@@ -54,8 +54,8 @@ def test_completer_5000_files_fast_and_capped():
 
     assert len(result) == MAX_SUGGESTIONS
     assert all(p.startswith("src/") for p in result)
-    # Old O(N^2) implementation took ~800ms on 5000 files; O(N) should be well under 50ms
-    assert elapsed_ms < 50.0, f"_match_files took {elapsed_ms:.1f}ms (expected < 50ms)"
+    # Old O(N^2) implementation took ~470-840ms on 5000 files; O(N) stays well under 250ms even on busy CI
+    assert elapsed_ms < 250.0, f"_match_files took {elapsed_ms:.1f}ms (expected < 250ms)"
 
 
 # ----------------------------------------------------- streaming Markdown

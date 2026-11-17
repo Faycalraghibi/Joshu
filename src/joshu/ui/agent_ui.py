@@ -81,6 +81,7 @@ RESULT_INDENT = "     "
 MAX_DIFF_LINES = 24
 MAX_EXPANDED_DIFF_LINES = 400
 MAX_OUTPUT_LINES = 4
+LIVE_REFRESH_MIN_INTERVAL = 0.02
 
 
 def _s(role: str, *extra: str) -> str:
@@ -373,6 +374,7 @@ class ConsoleAgentUI(AgentEvents):
         self._reply_started = False
         self._working: Optional[_Working] = None
         self._live: Optional[Live] = None
+        self._last_live_refresh: float = 0.0
         self._arguments: Dict[str, Any] = {}
         self._lock = threading.RLock()
         # Tool output cut short this request, for Ctrl+O: (call, full text)
@@ -830,10 +832,26 @@ class ConsoleAgentUI(AgentEvents):
             else:
                 self._print_full(text)
 
+    def refresh_live(self, *, force: bool = False) -> None:
+        """Refresh the active Rich Live display (debounced for rapid type-ahead)."""
+        now = time.monotonic()
+        with self._lock:
+            live = self._live
+            if live is None:
+                return
+            if not force and now - self._last_live_refresh < LIVE_REFRESH_MIN_INTERVAL:
+                return
+            self._last_live_refresh = now
+        try:
+            live.refresh()
+        except Exception:
+            pass
+
     def toggle_verbose(self) -> None:
         """Ctrl+O while the agent works: show the rest of this request's output in full."""
         with self._lock:
             self.verbose = not self.verbose
+        self.refresh_live(force=True)
 
     def notify(self, message: str = "Joshu finished") -> None:
         """
