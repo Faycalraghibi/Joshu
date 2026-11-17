@@ -649,7 +649,8 @@ def _client_for_provider(
         where = f"set {provider.api_key_env}" if provider.api_key_env else "set api_key"
         raise LLMError(f"Provider '{provider.name}' needs an API key: {where}.")
 
-    if getattr(provider, "protocol", "openai") == "anthropic":
+    protocol = getattr(provider, "protocol", "openai")
+    if protocol == "anthropic":
         from joshu.core.anthropic_client import AnthropicChatClient
 
         return AnthropicChatClient(
@@ -659,6 +660,18 @@ def _client_for_provider(
             extra_headers=dict(provider.headers),
             extra_body=dict(provider.request_options),
             cache_breakpoints=model_wants_breakpoints(model, provider.cache_control_models),
+            timeout=timeout or DEFAULT_REQUEST_TIMEOUT,
+            max_retries=retries,
+        )
+    if protocol == "openai_responses":
+        from joshu.core.openai_responses_client import OpenAIResponsesClient
+
+        return OpenAIResponsesClient(
+            base_url=provider.base_url,
+            api_key=api_key or "not-needed",
+            model=model,
+            extra_headers=dict(provider.headers),
+            extra_body=dict(provider.request_options),
             timeout=timeout or DEFAULT_REQUEST_TIMEOUT,
             max_retries=retries,
         )

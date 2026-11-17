@@ -47,8 +47,8 @@ class Provider:
     # Extra fields that ask for more reasoning for one request ("think hard",
     # "ultrathink" in the prompt); empty: the request just thinks
     high_effort_options: Dict[str, Any] = field(default_factory=dict)
-    # The wire protocol: "openai" (chat completions, the default) or "anthropic"
-    # (the native Messages API, with prompt caching and extended thinking)
+    # The wire protocol: "openai" (chat completions, the default), "anthropic"
+    # (native Messages API), or "openai_responses" (OpenAI Responses API)
     protocol: str = "openai"
 
     def resolve_api_key(self) -> Optional[str]:
@@ -84,6 +84,13 @@ BUILTIN_PROVIDERS: Dict[str, Provider] = {
             "https://api.openai.com/v1",
             api_key_env="OPENAI_API_KEY",
             description="OpenAI",
+        ),
+        Provider(
+            "openai-responses",
+            "https://api.openai.com/v1",
+            api_key_env="OPENAI_API_KEY",
+            description="OpenAI (native Responses API, reasoning summaries)",
+            protocol="openai_responses",
         ),
         Provider(
             "anthropic",
@@ -183,7 +190,7 @@ _PROVIDER_FIELDS = {
     "high_effort_options",
     "protocol",
 }
-_PROTOCOLS = {"openai", "anthropic"}
+_PROTOCOLS = {"openai", "anthropic", "openai_responses"}
 
 
 class ProviderError(ValueError):

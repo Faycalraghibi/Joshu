@@ -61,6 +61,7 @@ your own tasks with
 |---|---|---|---|
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `poolside/laguna-s-2.1:free` |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | - |
+| `openai-responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | - |
 | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `GEMINI_API_KEY` | - |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | - |
@@ -164,8 +165,8 @@ providers:
 Settings: `base_url` (required for custom providers), `api_key_env`, `api_key`,
 `headers`, `default_model`, `requires_key`, `description`, `request_options`
 (extra request fields), `cache_control_models` (see Prompt caching) and
-`protocol` (`openai`, the default, or `anthropic` for an endpoint that speaks
-Anthropic's Messages API, such as a gateway in front of it).
+`protocol` (`openai`, the default, `anthropic` for Anthropic's native Messages
+API, or `openai_responses` for OpenAI's native Responses API `/responses`).
 
 ## Prompt caching
 
