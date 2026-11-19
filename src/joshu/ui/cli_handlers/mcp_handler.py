@@ -502,9 +502,7 @@ def _load_from_mcp_json(registry) -> int:
 
                 # Only load from first found mcp.json
                 if loaded_count > 0:
-                    console.print(
-                        f"[dim]Loaded {loaded_count} MCP servers from {mcp_json_path}[/dim]"
-                    )
+                    logger.debug(f"Loaded {loaded_count} MCP servers from {mcp_json_path}")
                     break
 
             except json.JSONDecodeError as e:

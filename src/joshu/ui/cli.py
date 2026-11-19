@@ -455,6 +455,152 @@ def sessions(
 
 
 @app.command()
+def status() -> None:
+    """Show Joshu version, provider, model, mode, and loaded configuration."""
+    from pathlib import Path
+
+    from rich.panel import Panel
+    from rich.table import Table
+    from rich.text import Text
+
+    from joshu import __version__
+    from joshu.core.auto_memory import list_memories
+    from joshu.core.config import get_config_manager
+    from joshu.core.instructions import instruction_files
+    from joshu.core.providers import DEFAULT_PROVIDER
+    from joshu.core.skills import discover_skills
+    from joshu.ui.theme import GLYPH, current_theme, style
+
+    config = get_config_manager()
+    theme = current_theme()
+    rows = [
+        ("Version", f"Joshu v{__version__}"),
+        ("Provider", str(config.get("provider") or DEFAULT_PROVIDER)),
+        ("Model", str(config.get("model") or "-")),
+        ("Mode", str(config.get("permission_mode") or "default").replace("_", " ")),
+        ("Theme", theme.name),
+    ]
+    files = [str(p) for p in instruction_files(Path.cwd())]
+    rows.append(("Instructions", "\n".join(files) if files else "none (run /init)"))
+    rows.append(
+        (
+            "Memory",
+            f"{len(list_memories('project'))} project, {len(list_memories('user'))} user",
+        )
+    )
+    rows.append(("Skills", str(len(discover_skills()))))
+    layers = getattr(config, "layers", []) or []
+    rows.append(("Config", "\n".join(f"{name}: {path}" for name, path in layers) or "-"))
+
+    table = Table.grid(padding=(0, 2))
+    table.add_column(style="dim", no_wrap=True)
+    table.add_column()
+    for key, value in rows:
+        table.add_row(Text(key), Text(str(value)))
+    console.print(Panel(table, title=f"{GLYPH} Joshu status", border_style=style(theme.accent)))
+
+
+@app.command()
+def doctor(
+    offline: bool = typer.Option(False, "--offline", help="Skip live model connectivity check."),
+) -> None:
+    """Check Python, provider, API key, model, tools, and configuration."""
+    import platform
+    import shutil
+
+    from rich.text import Text
+
+    from joshu.core.config import get_config_manager
+    from joshu.core.lsp import get_lsp_manager
+    from joshu.core.model_catalog import check_model, resolve_named_model
+    from joshu.core.providers import DEFAULT_PROVIDER, ProviderError, get_providers
+    from joshu.ui.theme import GLYPH, current_theme, style
+
+    def _check(ok: Optional[bool], text: str, detail: str = "") -> Text:
+        theme = current_theme()
+        if ok is True:
+            mark, color = "✓", theme.success
+        elif ok is False:
+            mark, color = "✗", theme.error
+        else:
+            mark, color = "!", theme.warning
+        line = Text.assemble((f"  {mark} ", style(color, "bold")), text)
+        if detail:
+            line.append(f"  {detail}", style="dim")
+        return line
+
+    config = get_config_manager()
+    console.print(Text(f"{GLYPH} Checking your setup", style="bold"))
+    console.print(_check(sys.version_info >= (3, 10), f"Python {platform.python_version()}"))
+
+    try:
+        providers = get_providers(config.get("providers") or {})
+    except ProviderError as e:
+        console.print(_check(False, "Provider configuration", str(e)))
+        return
+
+    name = config.get("provider") or DEFAULT_PROVIDER
+    model = config.get("model")
+    named = resolve_named_model(model)
+    if named is not None:
+        name, model = named.provider, named.model
+    provider = providers.get(name)
+    if provider is None:
+        console.print(_check(False, f"Provider '{name}'", "unknown: see joshu providers"))
+        return
+    console.print(_check(True, f"Provider {name}", provider.base_url))
+
+    if provider.requires_key:
+        source = provider.api_key_env or "api_key in config"
+        console.print(
+            _check(
+                provider.is_configured(),
+                "API key",
+                f"{source} {'set' if provider.is_configured() else 'missing'}",
+            )
+        )
+        if not provider.is_configured():
+            return
+
+    model = model or provider.default_model
+    if not model:
+        console.print(_check(False, "Model", "none set: joshu use <model>"))
+        return
+
+    if not offline:
+        with console.status(f"Checking {model}…"):
+            result = check_model(provider, model)
+        if not result.ok:
+            console.print(_check(False, f"Model {model}", result.error[:200]))
+        elif result.tool_call:
+            console.print(
+                _check(True, f"Model {model}", f"answers and calls tools ({result.seconds:.1f}s)")
+            )
+        else:
+            console.print(_check(None, f"Model {model}", "answers but didn't call the test tool"))
+
+    for tool, purpose in (
+        ("git", "version control"),
+        ("rg", "fast search"),
+        ("node", "JavaScript checks"),
+    ):
+        found = shutil.which(tool)
+        console.print(_check(True if found else None, tool, found or f"not found ({purpose})"))
+
+    for language, state in get_lsp_manager().status().items():
+        ok = True if state.startswith(("running", "available")) else None
+        console.print(_check(ok, f"Language server ({language})", state))
+
+    untrusted = getattr(config, "untrusted_project_config", None)
+    if untrusted is not None:
+        console.print(_check(None, "Project config", f"{untrusted} ignored: run joshu trust"))
+    managed = dict(getattr(config, "layers", [])).get("managed")
+    if managed is not None:
+        locked = ", ".join(config.locked_keys()) or "rules only"
+        console.print(_check(True, "Managed settings", f"{managed} (locked: {locked})"))
+
+
+@app.command()
 def config(
     list_config: bool = typer.Option(False, "--list", "-l", help="List all configuration options."),
     get: Optional[str] = typer.Option(
