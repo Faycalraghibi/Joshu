@@ -1343,22 +1343,31 @@ def create_console_agent(
     Raises:
         LLMError: if no model endpoint is configured
     """
+    from joshu.core import agent as agent_module
     from joshu.hooks import configure_hooks_from_settings
     from joshu.mcp.startup import load_mcp_tools
 
     config = get_config_manager()
     ui = ConsoleAgentUI(console, quiet=quiet)
     ui.can_ask_user = interactive and not quiet
+
+    # Validate provider/model/API key before starting MCP servers so bad config
+    # fails immediately instead of waiting on MCP server startup.
+    extra_options = dict(agent_options or {})
+    if "client" not in extra_options:
+        extra_options["client"] = agent_module.create_chat_client(
+            model=model,
+            provider=provider,
+        )
+
     # MCP tools are registered before the agent lists its tools (in interactive
     # mode, wait_for_mcp=False lets background MCP startup finish asynchronously
-    # and attach tools to the registry without blocking or printing over the prompt)
-    report_cb = (
-        None if (quiet or interactive) else lambda line: ui.console.print(f"[dim]{line}[/dim]")
-    )
+    # and attach tools to the registry without blocking or printing over the prompt;
+    # registration is logged at DEBUG so stdout stays clean in `joshu run`).
     if wait_for_mcp:
-        load_mcp_tools(report=report_cb)
+        load_mcp_tools(report=None)
     else:
-        load_mcp_tools(report=report_cb, wait=False)
+        load_mcp_tools(report=None, wait=False)
     untrusted = getattr(config, "untrusted_project_config", None)
     if untrusted is not None and not quiet:
         ui.console.print(
@@ -1394,6 +1403,6 @@ def create_console_agent(
         provider=provider,
         stream=not quiet,
         persist=config.get("save_sessions", True),
-        **(agent_options or {}),
+        **extra_options,
     )
     return agent, ui

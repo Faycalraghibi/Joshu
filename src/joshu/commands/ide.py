@@ -40,16 +40,16 @@ def ide_status() -> CommandActionReturn:
 
         if not servers:
             return MessageActionReturn(
-                message="**IDE Status:** No IDE servers running\n\nStart with: `joshu ide start`",
+                message="IDE Status: No IDE servers running\n\nStart with: joshu ide serve",
                 message_type="info",
             )
 
-        lines = ["**IDE Status:**", ""]
+        lines = ["IDE Status:"]
         for server in servers:
-            status = "🟢 Connected" if server.is_alive() else "🔴 Disconnected"
-            lines.append(f"  {status} Port {server.port}")
+            state = "Connected" if server.is_alive() else "Disconnected"
+            lines.append(f"  {state}  Port {server.port}")
             if server.workspace_path:
-                lines.append(f"      📁 {server.workspace_path}")
+                lines.append(f"    Workspace: {server.workspace_path}")
 
         return MessageActionReturn(
             message="\n".join(lines),
@@ -89,30 +89,28 @@ def ide_context() -> CommandActionReturn:
                 recoverable=True,
             )
 
-        lines = ["**IDE Context:**", ""]
+        lines = ["IDE Context:"]
 
         if context.workspace_path:
-            lines.append(f"📁 **Workspace:** {context.workspace_path}")
+            lines.append(f"  Workspace: {context.workspace_path}")
 
         if context.active_file:
-            lines.append(f"📄 **Active File:** {context.active_file}")
+            lines.append(f"  Active File: {context.active_file}")
             if context.cursor_position:
                 pos = context.cursor_position
-                lines.append(f"📍 **Cursor:** Line {pos.line}, Column {pos.column}")
+                lines.append(f"  Cursor: Line {pos.line}, Column {pos.column}")
 
         if context.recent_files:
-            lines.append("")
-            lines.append("**Recent Files:**")
+            lines.append("  Recent Files:")
             for f in context.recent_files[:5]:
                 name = Path(f.path).name if hasattr(f, "path") else f.get("path", "")
-                lines.append(f"  • {name}")
+                lines.append(f"    - {name}")
 
         if context.selected_text:
-            lines.append("")
             preview = context.selected_text[:100]
             if len(context.selected_text) > 100:
                 preview += "..."
-            lines.append(f"**Selection:** `{preview}`")
+            lines.append(f"  Selection: {preview}")
 
         return MessageActionReturn(
             message="\n".join(lines),
