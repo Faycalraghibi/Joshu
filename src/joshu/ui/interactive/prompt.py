@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import sys
 from typing import List, Tuple
 
 try:
@@ -19,7 +20,7 @@ FormattedText = List[Tuple[str, str]]
 MODE_HINTS = {
     "default": ("? for shortcuts", "class:hint"),
     "accept_edits": ("⏵⏵ accept edits on (shift+tab to cycle)", "class:mode-edits"),
-    "auto": ("⏵⏵ auto mode on: risky actions ask (shift+tab to cycle)", "class:mode-edits"),
+    "auto": ("⏵⏵ auto mode on (shift+tab to cycle)", "class:mode-edits"),
     "plan": ("⏸ plan mode on (shift+tab to cycle)", "class:mode-plan"),
     "bypass": ("⏵⏵ bypass permissions on (shift+tab to cycle)", "class:mode-bypass"),
     "ask": ("ask mode: answers without tools (shift+tab for agent mode)", "class:mode-plan"),
@@ -71,8 +72,8 @@ def _rule() -> str:
 
 
 def prompt_message(vim_normal: bool = False, multiline: bool = False) -> FormattedText:
-    """Top rule, then the `>` prompt."""
-    marker = "N " if vim_normal else ("… " if multiline else "> ")
+    """Top hairline rule, then the `❯ ` prompt."""
+    marker = "N " if vim_normal else ("… " if multiline else "❯ ")
     style = "class:normal-mode" if vim_normal else "class:prompt"
     return [("class:rule", _rule() + "\n"), (style, marker)]
 
@@ -105,4 +106,21 @@ def bottom_toolbar(
     ]
 
 
-PLACEHOLDER = 'Try "explain this codebase" or "fix the failing test"'
+def pin_input_to_bottom(header_lines: int = 8, input_lines: int = 4) -> None:
+    """Push the initial bordered input bar to the bottom of a real TTY viewport.
+
+    Does nothing when stdout is not a TTY (keeps tests and piped output clean).
+    """
+    try:
+        if not sys.stdout.isatty():
+            return
+    except (AttributeError, ValueError):
+        return
+    rows = shutil.get_terminal_size((80, 24)).lines
+    padding = max(0, rows - header_lines - input_lines)
+    if padding:
+        sys.stdout.write("\n" * padding)
+        sys.stdout.flush()
+
+
+PLACEHOLDER = 'Try "refactor <filepath>"'

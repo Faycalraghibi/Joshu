@@ -160,7 +160,7 @@ def input_box(
     if len(queued) > QUEUED_SHOWN:
         rows.append(Text(f"    +{len(queued) - QUEUED_SHOWN} more queued", style="dim"))
     rows.append(rule)
-    prompt = ("> ", _s("accent", "bold"))
+    prompt = ("❯ ", _s("accent", "bold"))
     caret = ("▌", _s("accent"))
     if typed:
         at = len(typed) if cursor is None else max(0, min(cursor, len(typed)))
@@ -1351,8 +1351,10 @@ def create_console_agent(
     ui.can_ask_user = interactive and not quiet
     # MCP tools are registered before the agent lists its tools (in interactive
     # mode, wait_for_mcp=False lets background MCP startup finish asynchronously
-    # and attach tools to the registry without blocking the first prompt)
-    report_cb = None if quiet else lambda line: ui.console.print(f"[dim]{line}[/dim]")
+    # and attach tools to the registry without blocking or printing over the prompt)
+    report_cb = (
+        None if (quiet or interactive) else lambda line: ui.console.print(f"[dim]{line}[/dim]")
+    )
     if wait_for_mcp:
         load_mcp_tools(report=report_cb)
     else:

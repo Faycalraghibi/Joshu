@@ -48,7 +48,7 @@ def test_typed_text_shows_under_the_working_line():
     with patch.object(key_listener, "_active", listener):
         console.print(_Working("Thinking"))
     shown = console.file.getvalue()
-    assert "> /btw why▌" in shown and "enter asks it now" in shown
+    assert "❯ /btw why▌" in shown and "enter asks it now" in shown
 
 
 def test_input_box_stays_under_the_working_line():
@@ -77,8 +77,8 @@ def test_input_box_stays_under_the_working_line():
     assert "↳ first follow-up" in empty and "+1 more queued" in empty and "fourth" not in empty
     box = [line for line in lines if line.startswith("─")]
     assert len(box) == 2  # rules above and below the input line
-    assert "> ▌Type to queue a message" in empty and "plan mode on" in lines[-1]
-    assert "> add tests▌" in typed and "enter queues it for when this ends" in typed
+    assert "❯ ▌Type to queue a message" in empty and "plan mode on" in lines[-1]
+    assert "❯ add tests▌" in typed and "enter queues it for when this ends" in typed
     narrow = Console(file=io.StringIO(), width=30, color_system=None)
     with patch.object(key_listener, "_active", listener):
         narrow.print(_Working("Thinking"))
@@ -196,4 +196,4 @@ def test_the_caret_is_drawn_where_the_cursor_is():
         listener._add(key)
     with patch.object(key_listener, "_active", listener):
         console.print(_Working("Thinking"))
-    assert "> f▌ix" in console.file.getvalue()
+    assert "❯ f▌ix" in console.file.getvalue()
