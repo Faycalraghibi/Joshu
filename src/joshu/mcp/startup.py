@@ -17,6 +17,7 @@ def run_on_mcp_loop(coro):
 logger = logging.getLogger(__name__)
 
 _loaded = False
+_registered_count = 0
 # Loading started by load_mcp_tools_in_background, and what it reported
 _background: Optional[threading.Thread] = None
 background_report: List[str] = []
@@ -41,6 +42,11 @@ def mcp_loading() -> bool:
     return _background is not None and _background.is_alive()
 
 
+def mcp_tool_count() -> int:
+    """Number of MCP tools registered during startup."""
+    return _registered_count
+
+
 def load_mcp_tools(
     report: Optional[Callable[[str], None]] = None,
     *,
@@ -62,7 +68,7 @@ def load_mcp_tools(
     Returns:
         Number of tools registered by this call.
     """
-    global _loaded
+    global _loaded, _registered_count
     if _background is not None and _background is not threading.current_thread():
         if not wait:
             return 0
@@ -93,8 +99,11 @@ def load_mcp_tools(
         logger.warning(f"MCP tool discovery failed: {e}")
         return 0
 
-    if count and report is not None:
-        report(f"[MCP] Registered {count} tools from MCP servers")
+    _registered_count = count
+    if count:
+        logger.debug("[MCP] Registered %d tools from MCP servers", count)
+        if report is not None:
+            report(f"[MCP] Registered {count} tools from MCP servers")
     return count
 
 
@@ -132,7 +141,8 @@ def load_new_mcp_servers(report: Optional[Callable[[str], None]] = None) -> int:
 
 def reset() -> None:
     """Allow loading again (tests)."""
-    global _loaded, _background
+    global _loaded, _registered_count, _background
     _loaded = False
+    _registered_count = 0
     _background = None
     background_report.clear()

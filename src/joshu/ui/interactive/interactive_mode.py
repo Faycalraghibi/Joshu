@@ -34,6 +34,7 @@ from .prompt import (
     SHORTCUTS,
     bottom_toolbar,
     get_style,
+    pin_input_to_bottom,
     prompt_message,
 )
 
@@ -365,12 +366,15 @@ class InteractiveMode:
         if names:
             self._show_message("Attached: " + ", ".join(names))
 
+        import logging
+
         from joshu.mcp.startup import background_report
         from joshu.tools.shell_tool import set_detachable
         from joshu.ui.key_listener import CTRL_B, CTRL_O, KeyListener
 
-        while background_report:  # what the MCP servers reported while starting
-            self._show_message(background_report.pop(0))
+        _mcp_logger = logging.getLogger("joshu.mcp.startup")
+        while background_report:  # log background MCP reports quietly instead of spamming the UI
+            _mcp_logger.debug("%s", background_report.pop(0))
         self.agent_ui.begin_request()
         set_detachable(True)
         listener = KeyListener(
@@ -574,10 +578,14 @@ class InteractiveMode:
     def activity_text(self) -> str:
         """Todo progress, running background shells and context use, for the bottom bar."""
         parts = []
-        from joshu.mcp.startup import mcp_loading
+        from joshu.mcp.startup import mcp_loading, mcp_tool_count
 
         if mcp_loading():
             parts.append("MCP starting…")
+        else:
+            mcp_tools = mcp_tool_count()
+            if mcp_tools:
+                parts.append(f"{mcp_tools} MCP tool{'s' if mcp_tools != 1 else ''}")
         level = getattr(self, "context_level", None)
         if level is not None and level >= CONTEXT_SHOWN_FROM:
             parts.append(f"context {level}%" + (" · /compact" if level >= 80 else ""))
@@ -624,6 +632,7 @@ class InteractiveMode:
         """Start the interactive mode."""
         if self.verbose_mode:
             self._show_message("Verbose mode: ON (enabled via -v or --verbose flag)")
+        pin_input_to_bottom()
 
         while True:
             try:

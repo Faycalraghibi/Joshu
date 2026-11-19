@@ -228,11 +228,14 @@ def test_themes_are_complete_and_fallback():
     assert THEMES["plain"].accent == ""
 
 
-def test_welcome_box_has_mascot_and_model(screen, tmp_path):
+def test_welcome_header_shows_version_model_cwd_and_quick_bar(screen, tmp_path):
     display.print_banner("my-model", cwd=tmp_path)
     shown = screen.getvalue()
-    assert MASCOT[2].strip() in shown and "Welcome to Joshu" in shown
-    assert "my-model" in shown and "Run /init" in shown
+    assert "Joshu v" in shown and "my-model" in shown
+    assert str(tmp_path) in shown
+    assert "▎ Using my-model · /model · /help · ? for shortcuts" in shown
+    assert "Run /init" in shown
+    assert "╭" not in shown  # minimal unboxed header, no heavy panel border
 
 
 def test_activity_labels():
@@ -253,8 +256,8 @@ def test_bare_joshu_starts_interactive(monkeypatch):
     assert __import__("sys").argv == ["joshu", "interactive"]
 
 
-@pytest.mark.parametrize("width", [60, 100, 140])
-def test_welcome_box_spans_the_terminal(tmp_path, width):
+@pytest.mark.parametrize("width", [50, 100, 140])
+def test_minimal_header_renders_cleanly_at_any_width(tmp_path, width):
     buffer = io.StringIO()
     original = display.console
     display.console = Console(file=buffer, width=width, color_system=None)
@@ -262,18 +265,7 @@ def test_welcome_box_spans_the_terminal(tmp_path, width):
         display.print_banner("m", cwd=tmp_path)
     finally:
         display.console = original
-    top = buffer.getvalue().splitlines()[0]
-    assert len(top) == width
-    assert MASCOT[2].strip() in buffer.getvalue()
-
-
-def test_narrow_terminal_drops_the_mascot(tmp_path):
-    buffer = io.StringIO()
-    original = display.console
-    display.console = Console(file=buffer, width=50, color_system=None)
-    try:
-        display.print_banner("m", cwd=tmp_path)
-    finally:
-        display.console = original
-    assert MASCOT[2].strip() not in buffer.getvalue()
-    assert "Welcome to Joshu" in buffer.getvalue()
+    shown = buffer.getvalue()
+    assert "Joshu v" in shown
+    assert "▎ Using m" in shown
+    assert MASCOT[2].strip() not in shown

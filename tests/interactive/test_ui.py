@@ -372,7 +372,7 @@ def test_bottom_toolbar_shows_mode_and_model():
     assert toolbar.rstrip().endswith("my-model")
     notice = "".join(text for _, text in bottom_toolbar("default", "m", "Press Ctrl+C again"))
     assert "Press Ctrl+C again" in notice
-    assert prompt_message()[-1] == ("class:prompt", "> ")
+    assert prompt_message()[-1] == ("class:prompt", "❯ ")
 
 
 @pytest.fixture
