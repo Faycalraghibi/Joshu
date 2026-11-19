@@ -146,28 +146,7 @@ def test_stream_view_invalidates_cache_on_terminal_resize(monkeypatch):
         assert len(rendered) <= 40
 
 
-# ----------------------------------------- Claude-Code-style bottom-pinned TUI
-
-
-def test_pin_input_to_bottom_only_emits_padding_on_real_tty(monkeypatch):
-    import os
-
-    from joshu.ui.interactive.prompt import pin_input_to_bottom
-
-    buf = io.StringIO()
-    buf.isatty = lambda: False  # type: ignore[method-assign]
-    monkeypatch.setattr("sys.stdout", buf)
-    pin_input_to_bottom(header_lines=8, input_lines=4)
-    assert buf.getvalue() == ""
-
-    tty_buf = io.StringIO()
-    tty_buf.isatty = lambda: True  # type: ignore[method-assign]
-    monkeypatch.setattr("sys.stdout", tty_buf)
-    monkeypatch.setattr(
-        "shutil.get_terminal_size", lambda fallback=(80, 24): os.terminal_size((120, 30))
-    )
-    pin_input_to_bottom(header_lines=8, input_lines=4)
-    assert tty_buf.getvalue() == "\n" * 18
+# ----------------------------------------- Quiet MCP bar indicator
 
 
 def test_mcp_tool_count_shows_quietly_in_activity_bar(monkeypatch):

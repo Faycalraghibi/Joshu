@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import shutil
-import sys
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 try:
     from prompt_toolkit.styles import Style
@@ -67,8 +66,25 @@ def get_style():
     )
 
 
-def _rule() -> str:
-    return "─" * max(10, shutil.get_terminal_size((80, 24)).columns - 1)
+def terminal_width(default: int = 80) -> int:
+    """Live terminal width from the active prompt_toolkit app, or shutil fallback."""
+    if PROMPT_TOOLKIT_AVAILABLE:
+        try:
+            from prompt_toolkit.application.current import get_app_or_none
+
+            app = get_app_or_none()
+            if app is not None and app.is_running:
+                cols = app.output.get_size().columns
+                if cols > 0:
+                    return cols
+        except Exception:
+            pass
+    return shutil.get_terminal_size((default, 24)).columns
+
+
+def _rule(width: Optional[int] = None) -> str:
+    cols = terminal_width() if width is None else width
+    return "─" * max(10, cols - 1)
 
 
 def prompt_message(vim_normal: bool = False, multiline: bool = False) -> FormattedText:
@@ -78,27 +94,31 @@ def prompt_message(vim_normal: bool = False, multiline: bool = False) -> Formatt
     return [("class:rule", _rule() + "\n"), (style, marker)]
 
 
-def bottom_toolbar(
-    mode: str, model: str = "", notice: str = "", status: str = "", activity: str = ""
+def status_bar_fragments(
+    mode: str,
+    model: str = "",
+    notice: str = "",
+    status: str = "",
+    activity: str = "",
+    width: Optional[int] = None,
 ) -> FormattedText:
-    """
-    Bottom rule, then the mode hint and `activity` (todo progress, background
-    shells) on the left and the status line (or model) on the right.
-    """
+    """Single-line status bar: mode hint + activity on the left, status/model on the right."""
     hint, style = MODE_HINTS.get(mode, MODE_HINTS["default"])
     if notice:
         hint, style = notice, "class:notice"
-    width = max(10, shutil.get_terminal_size((80, 24)).columns - 1)
+    cols = max(10, (terminal_width() if width is None else width) - 1)
     left = "  " + hint
     extra = f"  ·  {activity}" if activity else ""
-    room = max(0, width - len(left) - 2)
-    extra = extra if len(extra) <= room // 2 else extra[: max(0, room // 2 - 1)] + "…"
+    room = max(0, cols - len(left) - 2)
+    if len(extra) > room // 2:
+        extra = extra[: max(0, room // 2 - 1)] + "…" if room >= 2 else ""
     room = max(0, room - len(extra))
-    model = status or model
-    right = model if len(model) <= room else (model[: room - 1] + "…" if room > 1 else "")
-    gap = " " * max(1, width - len(left) - len(extra) - len(right))
+    right_raw = status or model
+    right = (
+        right_raw if len(right_raw) <= room else (right_raw[: room - 1] + "…" if room > 1 else "")
+    )
+    gap = " " * max(1, cols - len(left) - len(extra) - len(right))
     return [
-        ("class:rule", _rule() + "\n"),
         (style, left),
         ("class:hint", extra),
         ("", gap),
@@ -106,21 +126,21 @@ def bottom_toolbar(
     ]
 
 
-def pin_input_to_bottom(header_lines: int = 8, input_lines: int = 4) -> None:
-    """Push the initial bordered input bar to the bottom of a real TTY viewport.
-
-    Does nothing when stdout is not a TTY (keeps tests and piped output clean).
+def bottom_toolbar(
+    mode: str,
+    model: str = "",
+    notice: str = "",
+    status: str = "",
+    activity: str = "",
+    width: Optional[int] = None,
+) -> FormattedText:
     """
-    try:
-        if not sys.stdout.isatty():
-            return
-    except (AttributeError, ValueError):
-        return
-    rows = shutil.get_terminal_size((80, 24)).lines
-    padding = max(0, rows - header_lines - input_lines)
-    if padding:
-        sys.stdout.write("\n" * padding)
-        sys.stdout.flush()
+    Bottom rule, then the mode hint and `activity` (todo progress, background
+    shells) on the left and the status line (or model) on the right.
+    """
+    return [("class:rule", _rule(width) + "\n")] + status_bar_fragments(
+        mode, model, notice, status, activity, width=width
+    )
 
 
 PLACEHOLDER = 'Try "refactor <filepath>"'
