@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -68,6 +70,7 @@ class SemanticMemory:
         self.collection = None
         self.embedding_model = None
         self._loaded = False
+        self._load_lock = threading.Lock()
 
         # Set up persist directory
         if persist_directory is None:
@@ -82,44 +85,49 @@ class SemanticMemory:
         """
         if self._loaded or not self._enabled:
             return
-        self._loaded = True
-        collection_name = self.collection_name
-        embedding_model = self._model_name
-        self.persist_directory.mkdir(parents=True, exist_ok=True)
+        with self._load_lock:
+            if self._loaded or not self._enabled:
+                return
+            if os.name == "nt":
+                os.environ.setdefault("FOR_DISABLE_CONSOLE_CTRL_HANDLER", "1")
+            self._loaded = True
+            collection_name = self.collection_name
+            embedding_model = self._model_name
+            self.persist_directory.mkdir(parents=True, exist_ok=True)
 
-        # Initialize ChromaDB client (persistent, local mode)
-        try:
-            import chromadb
-            from chromadb.config import Settings
+            # Initialize ChromaDB client (persistent, local mode)
+            try:
+                import chromadb
+                from chromadb.config import Settings
 
-            self.client = chromadb.PersistentClient(
-                path=str(self.persist_directory),
-                settings=Settings(anonymized_telemetry=False, allow_reset=True),
-            )
+                self.client = chromadb.PersistentClient(
+                    path=str(self.persist_directory),
+                    settings=Settings(anonymized_telemetry=False, allow_reset=True),
+                )
 
-            # Get or create collection
-            self.collection = self.client.get_or_create_collection(
-                name=collection_name,
-                metadata={"description": "Joshu semantic memory for conversation recall"},
-            )
+                # Get or create collection
+                self.collection = self.client.get_or_create_collection(
+                    name=collection_name,
+                    metadata={"description": "Joshu semantic memory for conversation recall"},
+                )
 
-            logger.info(f"Initialized ChromaDB collection: {collection_name}")
-        except Exception as e:
-            logger.error(f"Failed to initialize ChromaDB: {e}")
-            self._enabled = False
-            self.client = None
-            self.collection = None
+                logger.info(f"Initialized ChromaDB collection: {collection_name}")
+            except Exception as e:
+                logger.error(f"Failed to initialize ChromaDB: {e}")
+                self._enabled = False
+                self.client = None
+                self.collection = None
 
-        # Load embedding model
-        try:
-            from sentence_transformers import SentenceTransformer
+            # Load embedding model
+            try:
+                from sentence_transformers import SentenceTransformer
 
-            self.embedding_model = SentenceTransformer(embedding_model)
-            logger.info(f"Loaded embedding model: {embedding_model}")
-        except Exception as e:
-            logger.error(f"Failed to load embedding model: {e}")
-            self._enabled = False
-            self.embedding_model = None
+                self.embedding_model = SentenceTransformer(embedding_model)
+                logger.info(f"Loaded embedding model: {embedding_model}")
+            except Exception as e:
+                logger.error(f"Failed to load embedding model: {e}")
+                self._enabled = False
+                self.embedding_model = None
 
     @property
     def enabled(self) -> bool:

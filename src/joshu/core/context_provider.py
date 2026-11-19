@@ -3,6 +3,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import queue
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -91,6 +93,11 @@ class ContextProvider:
         # Initialize semantic memory (optional - will be disabled if dependencies not available)
         semantic_persist_dir = storage_path / ".joshu_chromadb"
         self.semantic_memory = SemanticMemory(persist_directory=semantic_persist_dir)
+        self._semantic_queue: Optional[queue.Queue[Optional[Dict[str, Any]]]] = None
+        self._semantic_worker: Optional[threading.Thread] = None
+        self._semantic_lock = threading.Lock()
+        self._semantic_pending = 0
+        self._semantic_idle = threading.Condition(self._semantic_lock)
 
         self.max_history = max_history
         self.max_memory_entries = max_memory_entries
@@ -397,20 +404,19 @@ class ContextProvider:
         except Exception as e:
             logger.warning(f"Failed to save conversation entry to storage: {e}")
 
-        # Also store in semantic memory for long-term recall
-        # Only store substantial messages (skip very short ones like acknowledgements)
+        # Also store in semantic memory for long-term recall off the UI thread so
+        # first-time chromadb/sentence_transformers loading never freezes the prompt.
         if self.semantic_memory.enabled and len(content.strip()) > 10:
-            try:
-                self.semantic_memory.add_memory(
-                    content=content,
-                    role=role,
-                    session_id=self.session_id,
-                    entry_id=entry_id,
-                    metadata=metadata,
-                    timestamp=timestamp,
-                )
-            except Exception as e:
-                logger.debug(f"Failed to add to semantic memory (non-critical): {e}")
+            self._enqueue_semantic_memory(
+                {
+                    "content": content,
+                    "role": role,
+                    "session_id": self.session_id,
+                    "entry_id": entry_id,
+                    "metadata": dict(metadata),
+                    "timestamp": timestamp,
+                }
+            )
 
         # Trim history if it exceeds max_history (keep most recent messages for memory efficiency)
         if len(self.conversation_context.messages) > self.max_history:
@@ -438,6 +444,51 @@ class ContextProvider:
         # Log with mode information for debugging
         mode_info = f" (mode: {metadata.get('mode')})" if metadata and "mode" in metadata else ""
         logger.debug(f"Added to history: {role} - {content[:50]}...{mode_info}")
+
+    def _enqueue_semantic_memory(self, payload: Dict[str, Any]) -> None:
+        """Index one message into semantic memory on a background daemon thread."""
+        with self._semantic_lock:
+            if self._semantic_queue is None:
+                self._semantic_queue = queue.Queue()
+            if self._semantic_worker is None or not self._semantic_worker.is_alive():
+                q = self._semantic_queue
+
+                def _worker() -> None:
+                    while True:
+                        item = q.get()
+                        if item is None:
+                            q.task_done()
+                            break
+                        try:
+                            self.semantic_memory.add_memory(**item)
+                        except Exception as e:
+                            logger.debug(f"Failed to add to semantic memory (non-critical): {e}")
+                        finally:
+                            q.task_done()
+                            with self._semantic_idle:
+                                self._semantic_pending = max(0, self._semantic_pending - 1)
+                                if self._semantic_pending == 0:
+                                    self._semantic_idle.notify_all()
+
+                self._semantic_worker = threading.Thread(
+                    target=_worker, name="joshu-semantic-memory", daemon=True
+                )
+                self._semantic_worker.start()
+            self._semantic_pending += 1
+            self._semantic_queue.put(payload)
+
+    def flush_semantic_memory(self, timeout: Optional[float] = 5.0) -> bool:
+        """Wait until queued background semantic-memory indexing finishes."""
+        with self._semantic_idle:
+            if self._semantic_pending == 0:
+                return True
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while self._semantic_pending > 0:
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    return False
+                self._semantic_idle.wait(timeout=remaining)
+            return True
 
     def set_memory(self, key: str, value: str) -> None:
         """
