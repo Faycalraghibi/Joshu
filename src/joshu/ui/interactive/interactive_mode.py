@@ -34,7 +34,6 @@ from .prompt import (
     SHORTCUTS,
     bottom_toolbar,
     get_style,
-    pin_input_to_bottom,
     prompt_message,
 )
 
@@ -288,11 +287,22 @@ class InteractiveMode:
             return True
 
         from joshu.core.llm_client import LLMError
+        from joshu.ui import display
         from joshu.ui.agent_ui import create_console_agent
+
+        tui_console = None
+        if PROMPT_TOOLKIT_AVAILABLE:
+            from .tui import active_tui
+
+            if active_tui() is not None:
+                tui_console = display.console
 
         try:
             self.agent, self.agent_ui = create_console_agent(
-                model=self.model, sandbox=self.sandbox, wait_for_mcp=False
+                model=self.model,
+                sandbox=self.sandbox,
+                wait_for_mcp=False,
+                console=tui_console,
             )
             return True
         except LLMError as e:
@@ -377,11 +387,21 @@ class InteractiveMode:
             _mcp_logger.debug("%s", background_report.pop(0))
         self.agent_ui.begin_request()
         set_detachable(True)
-        listener = KeyListener(
-            {CTRL_O: self.agent_ui.toggle_verbose, CTRL_B: self._move_to_background},
-            on_submit=self._submit_while_running,
-            initial=self.type_ahead,  # typed before a /loop run interrupted the prompt
-            on_change=self.agent_ui.refresh_live,
+        in_tui = False
+        if PROMPT_TOOLKIT_AVAILABLE:
+            from .tui import active_tui
+
+            in_tui = active_tui() is not None
+
+        listener = (
+            None
+            if in_tui
+            else KeyListener(
+                {CTRL_O: self.agent_ui.toggle_verbose, CTRL_B: self._move_to_background},
+                on_submit=self._submit_while_running,
+                initial=self.type_ahead,  # typed before a /loop run interrupted the prompt
+                on_change=self.agent_ui.refresh_live,
+            )
         )
         self.type_ahead = ""
         from joshu.ui import agent_ui as agent_ui_module
@@ -389,7 +409,10 @@ class InteractiveMode:
         agent_ui_module.queued_messages = lambda: list(self.queued)
         agent_ui_module.input_hint = self._mode_hint
         try:
-            with listener:
+            if listener is not None:
+                with listener:
+                    response = self.agent.run(prompt, images=images)
+            else:
                 response = self.agent.run(prompt, images=images)
         except KeyboardInterrupt:
             self._show_message("\nInterrupted. Send a follow-up, or /rewind to drop that request.")
@@ -401,7 +424,8 @@ class InteractiveMode:
             self._show_message(f"Model error: {e}")
             return True
         finally:
-            self.type_ahead = listener.typed
+            if listener is not None:
+                self.type_ahead = listener.typed
             self.agent_ui.end_request()
             self._follow_plan_approval()
             self._update_context_level()
@@ -630,9 +654,21 @@ class InteractiveMode:
 
     def start(self):
         """Start the interactive mode."""
+        if PROMPT_TOOLKIT_AVAILABLE:
+            from .tui import ResponsiveTUI, should_use_responsive_tui
+
+            if should_use_responsive_tui(prompt is _DEFAULT_PROMPT):
+                tui = ResponsiveTUI(self)
+                if self.verbose_mode:
+                    tui.append_ansi("Verbose mode: ON (enabled via -v or --verbose flag)\n")
+                tui.run()
+                if self.agent is not None:
+                    self.agent.end_session()
+                self._show_message("Goodbye!")
+                return
+
         if self.verbose_mode:
             self._show_message("Verbose mode: ON (enabled via -v or --verbose flag)")
-        pin_input_to_bottom()
 
         while True:
             try:
