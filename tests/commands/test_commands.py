@@ -84,8 +84,8 @@ class TestPerformInit:
     """Test perform_init command."""
 
     def test_init_when_gemini_md_exists(self, tmp_path: Path):
-        """Test init when GEMINI.md already exists."""
-        gemini_path = tmp_path / "GEMINI.md"
+        """Test init when AGENTS.md already exists."""
+        gemini_path = tmp_path / "AGENTS.md"
         gemini_path.write_text("# Project")
 
         result = perform_init(tmp_path)
@@ -94,11 +94,11 @@ class TestPerformInit:
         assert "already exists" in result.reason
 
     def test_init_when_gemini_md_not_exists(self, tmp_path: Path):
-        """Test init when GEMINI.md doesn't exist."""
+        """Test init when AGENTS.md doesn't exist."""
         result = perform_init(tmp_path)
 
         assert isinstance(result, SubmitPromptActionReturn)
-        assert "GEMINI.md" in result.prompt
+        assert "AGENTS.md" in result.prompt
         assert result.system_instruction is not None
 
     def test_init_with_explicit_exists_flag(self, tmp_path: Path):
