@@ -53,6 +53,23 @@ can't be chosen for it. A word that only mentions a program doesn't count:
   asking only in the project and with paths inside it.
 - Edits inside `.git` (hooks, config) always ask: git runs commands from
   there.
+- Rules come in three kinds, checked in this order: `deny` blocks, `ask`
+  always asks (in every mode but bypass, and even when an allow rule or a
+  saved answer matches), `allow` runs without asking:
+
+  ```yaml
+  permissions:
+    allow: ["run_shell_command(git *)"]
+    ask: ["run_shell_command(git push*)", "write_file(*.lock)"]
+    deny: ["read_file(.env*)"]
+  ```
+
+  Add one from the session with `/permissions ask <rule>`.
+- The approval prompt offers "don't ask again" for the session or for the
+  project. Project answers are saved under `~/.joshu/projects/<project>/approvals.json`
+  (never in the repository, so a cloned project can't approve its own
+  commands) and used by later interactive sessions there. `/permissions`
+  lists them and `/permissions forget` deletes them.
 
 ## Danger Levels
 

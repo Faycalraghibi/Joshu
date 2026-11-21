@@ -484,20 +484,34 @@ class ConfigCommands:
             rules = self.config_manager.get("permissions") or {}
             allow = ", ".join(rules.get("allow") or []) or "none"
             deny = ", ".join(rules.get("deny") or []) or "none"
+            ask = ", ".join(rules.get("ask") or []) or "none"
+            agent = self.interactive_mode.agent
+            saved = agent.permissions.saved_approvals() if agent is not None else {}
+            remembered = ", ".join([*saved.get("tools", []), *saved.get("commands", [])]) or "none"
             self.interactive_mode._show_message(
                 f"Permission mode: {current}\n"
                 "  default      - ask before edits, shell commands and other risky tools\n"
                 "  accept_edits - file edits run without asking; shell still asks\n"
                 "  bypass       - everything runs; commands flagged unsafe still ask\n"
                 "Use /plan for read-only mode.\n"
-                f"Saved rules: allow {allow}; deny {deny}\n"
+                f"Saved rules: allow {allow}; ask {ask}; deny {deny}\n"
+                f"Don't-ask-again answers for this project: {remembered}\n"
                 "Add one: /permissions allow run_shell_command(git status*)\n"
-                "         /permissions deny write_file(.env*)"
+                "         /permissions ask run_shell_command(git push*)\n"
+                "         /permissions deny write_file(.env*)\n"
+                "Forget this project's answers: /permissions forget"
             )
             return True
 
-        if parts[1] in ("allow", "deny"):
+        if parts[1] in ("allow", "deny", "ask"):
             return self._add_permission_rule(parts[1], parts[2] if len(parts) > 2 else "")
+
+        if parts[1] == "forget":
+            agent = self.interactive_mode.agent
+            if agent is not None:
+                agent.permissions.forget_saved_approvals()
+            self.interactive_mode._show_message("Forgot the saved answers for this project.")
+            return True
 
         try:
             mode = PermissionMode.from_string(parts[1])
@@ -517,7 +531,7 @@ class ConfigCommands:
         return True
 
     def _add_permission_rule(self, kind: str, text: str) -> bool:
-        """Save an allow/deny rule to the user config and apply it now."""
+        """Save an allow/ask/deny rule to the user config and apply it now."""
         from joshu.core.permissions import PermissionRule, PermissionRules
 
         show = self.interactive_mode._show_message
