@@ -6,7 +6,7 @@ producing CommandActionReturn results for the agent to process.
 
 Key principles:
 - ZERO execution logic - returns actions, does not execute them
-- Support for GEMINI.md initialization
+- Support for AGENTS.md initialization
 - Checkpoint restoration with Git integration
 """
 
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 # Project descriptor filename
-PROJECT_DESCRIPTOR = "GEMINI.md"
+PROJECT_DESCRIPTOR = "AGENTS.md"
 
 
 @dataclass
@@ -88,7 +88,7 @@ def perform_init(
     """
     Perform project initialization.
 
-    If GEMINI.md exists, returns NoOp.
+    If AGENTS.md exists, returns NoOp.
     If not, returns SubmitPromptAction to generate it.
 
     Args:
@@ -98,7 +98,7 @@ def perform_init(
     Returns:
         CommandActionReturn with appropriate action
     """
-    # Check if GEMINI.md exists
+    # Check if AGENTS.md exists
     gemini_path = project_dir / PROJECT_DESCRIPTOR
     exists = does_gemini_md_exist if does_gemini_md_exist is not None else gemini_path.exists()
 
@@ -109,7 +109,7 @@ def perform_init(
             metadata={"path": str(gemini_path)},
         )
 
-    # Generate prompt for AI to create GEMINI.md
+    # Generate prompt for AI to create AGENTS.md
     prompt = _generate_init_prompt(project_dir)
 
     logger.info(f"Generating {PROJECT_DESCRIPTOR} for {project_dir}")
@@ -125,8 +125,8 @@ def perform_init(
 
 
 def _generate_init_prompt(project_dir: Path) -> str:
-    """Generate prompt for GEMINI.md creation."""
-    return f"""Analyze the current directory and create a GEMINI.md project descriptor file.
+    """Generate prompt for AGENTS.md creation."""
+    return f"""Analyze the current directory and create a AGENTS.md project descriptor file.
 
 The directory is: {project_dir}
 
@@ -134,20 +134,20 @@ Your task:
 1. Examine the project structure and files
 2. Determine the project type (code repository, documentation, etc.)
 3. Identify the primary programming languages and frameworks
-4. Generate appropriate GEMINI.md content including:
+4. Generate appropriate AGENTS.md content including:
    - Project overview
    - Key components and architecture
    - Development guidelines
    - Relevant context for AI assistance
 
-Create the GEMINI.md file with this information."""
+Create the AGENTS.md file with this information."""
 
 
 def _get_init_system_instruction() -> str:
     """Get system instruction for init command."""
     return """You are initializing a project for AI-assisted development.
 Analyze the project structure carefully and create a comprehensive
-GEMINI.md file that will help future AI interactions understand
+AGENTS.md file that will help future AI interactions understand
 the project context, coding conventions, and key components."""
 
 

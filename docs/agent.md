@@ -217,6 +217,23 @@ its system prompt, least specific first:
 | `AGENTS.md` or `JOSHU.md` in a subdirectory | work in that directory (and below) |
 | `config/JOSHU.md` | the repository (older location) |
 
+A directory with neither `AGENTS.md` nor `JOSHU.md` has its `CLAUDE.md`
+(or, without one, `GEMINI.md`) read instead, so projects set up for other
+agents work as they are.
+
+A file can import another with `@path`, relative to the file:
+
+```markdown
+Follow the style guide in @docs/style.md.
+```
+
+The imported file is added after the one that imports it; imports can nest
+four levels, and each file is read once. `@` inside code blocks or inline
+code, or in an e-mail address, is not an import, nor is a path that doesn't
+exist. Imports must stay inside the repository (inside `~/.joshu` for
+`~/.joshu/AGENTS.md`), and protected files such as `.env` are never
+imported.
+
 The repository root is the nearest directory with `.git` above the working
 directory. Facts saved by older versions with `save_memory` (in
 `~/.joshu/JOSHU.md`) are still included.
