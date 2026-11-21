@@ -110,3 +110,85 @@ def test_should_use_responsive_tui_gates(monkeypatch):
     monkeypatch.delenv("JOSHU_SIMPLE_UI", raising=False)
     monkeypatch.setattr("sys.stdout.isatty", lambda: False)
     assert should_use_responsive_tui(True) is False
+
+
+def test_tui_sanitizes_osc_and_non_sgr_csi_escapes(tmp_path, monkeypatch):
+    tui = _make_tui(tmp_path, monkeypatch)
+    tui.append_ansi(
+        "\x1b]9;4;3;0\x07\x1b[?25l\x1b[32mhello\x1b[0m\r\n"
+        "\x1b[?25h\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\\n"
+    )
+    rendered = "\n".join(tui.render_screen(100, 28))
+    assert "hello" in rendered and "link" in rendered
+    for bad in ("9;4;", "25l", "25h", "^M", "\r", "\x07"):
+        assert bad not in rendered
+
+
+def test_tui_streaming_has_no_raw_escapes_and_uses_full_width(tmp_path, monkeypatch):
+    from joshu.core.agent import AgentResponse
+    from joshu.core.llm_client import AssistantTurn
+    from joshu.ui.agent_ui import ConsoleAgentUI
+
+    tui = _make_tui(tmp_path, monkeypatch)
+    tui._last_cols, tui._last_rows = 160, 30
+    con = tui._make_console()
+    ui = ConsoleAgentUI(con)
+    ui.set_external_live(tui.invalidate)
+    tui.mode.agent_ui = ui
+
+    ui.begin_request()
+    ui.on_model_start()
+    ui.on_reasoning("analyzing code path")
+    mid_thinking = "\n".join(tui.render_screen(160, 30))
+    assert "analyzing code path" in mid_thinking
+    assert mid_thinking.count("Thinking…") == 1
+    assert ui._live is None  # Rich Live must NOT run inside ResponsiveTUI
+
+    ui.on_text("Hello **world** from streaming reply!")
+    mid_writing = "\n".join(tui.render_screen(160, 30))
+    assert "Hello world from streaming reply!" in mid_writing
+    assert mid_writing.count("Writing…") == 1
+    for bad in ("25l", "25h", "^M", "9;4;", "\r", "\x07"):
+        assert bad not in mid_writing
+
+    ui.on_turn_end(AssistantTurn())
+    ui.end_request()
+    ui.expandable.append(("Bash(pytest)", "long output"))
+    ui.print_footer(
+        AgentResponse(
+            text="Hello world from streaming reply!",
+            metadata={
+                "request_usage": {
+                    "prompt_tokens": 12000,
+                    "cached_tokens": 8000,
+                    "completion_tokens": 450,
+                },
+                "tool_calls": 2,
+                "cost_usd": 0.0123,
+                "model": "claude-sonnet-4-5",
+            },
+        )
+    )
+
+    final_grid = tui.render_screen(160, 30)
+    final_text = "\n".join(final_grid)
+    assert "Hello world from streaming reply!" in final_text
+    assert "Writing…" not in final_text
+    assert "Thinking…" not in final_text
+    for bad in ("25l", "25h", "^M", "9;4;", "\r", "\x07"):
+        assert bad not in final_text
+    # Full 160-col width: footer including "ctrl+o for full output" stays on one single line
+    footer_lines = [line for line in final_grid if "ctrl+o for full output" in line]
+    assert len(footer_lines) == 1
+    assert "claude-sonnet-4-5" in footer_lines[0]
+
+
+def test_tui_dynamic_console_width_updates_on_resize(tmp_path, monkeypatch):
+    tui = _make_tui(tmp_path, monkeypatch)
+    con = tui._make_console()
+
+    tui.render_screen(160, 30)
+    assert con.width == 160
+
+    tui.render_screen(70, 20)
+    assert con.width == 70

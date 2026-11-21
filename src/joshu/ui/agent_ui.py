@@ -7,7 +7,7 @@ import json
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rich.console import Console, Group
 from rich.live import Live
@@ -374,6 +374,8 @@ class ConsoleAgentUI(AgentEvents):
         self._reply_started = False
         self._working: Optional[_Working] = None
         self._live: Optional[Live] = None
+        self._live_view: Optional[_StreamView] = None
+        self._external_live: Optional[Callable[[], None]] = None
         self._last_live_refresh: float = 0.0
         self._arguments: Dict[str, Any] = {}
         self._lock = threading.RLock()
@@ -403,6 +405,16 @@ class ConsoleAgentUI(AgentEvents):
         if self.rich_mode:
             self._start_spinner()
 
+    def set_external_live(self, on_update: Optional[Callable[[], None]]) -> None:
+        """Delegate live streaming display to an external TUI (disables Rich Live)."""
+        with self._lock:
+            self._external_live = on_update
+            if on_update is not None and self._live is not None:
+                try:
+                    self._live.stop()
+                finally:
+                    self._live = None
+
     @_locked
     def on_reasoning(self, delta: str) -> None:
         if self.quiet or not self.rich_mode:
@@ -410,10 +422,12 @@ class ConsoleAgentUI(AgentEvents):
         if self._thinking_started is None:
             self._thinking_started = time.monotonic()
         self._thinking += delta
-        if self._live is None:
+        if self._live is None and self._live_view is None:
             self._start_spinner()
         if self._working is not None:
             self._working.chars += len(delta)
+        if self._external_live is not None:
+            self.refresh_live()
 
     @_locked
     def on_text(self, delta: str) -> None:
@@ -833,17 +847,21 @@ class ConsoleAgentUI(AgentEvents):
                 self._print_full(text)
 
     def refresh_live(self, *, force: bool = False) -> None:
-        """Refresh the active Rich Live display (debounced for rapid type-ahead)."""
+        """Refresh the active Rich Live display or external TUI live block (debounced)."""
         now = time.monotonic()
         with self._lock:
             live = self._live
-            if live is None:
+            ext = self._external_live
+            if live is None and ext is None:
                 return
             if not force and now - self._last_live_refresh < LIVE_REFRESH_MIN_INTERVAL:
                 return
             self._last_live_refresh = now
         try:
-            live.refresh()
+            if live is not None:
+                live.refresh()
+            elif ext is not None:
+                ext()
         except Exception:
             pass
 
@@ -882,8 +900,10 @@ class ConsoleAgentUI(AgentEvents):
     def _write_control(self, sequence: str) -> None:
         """Write an escape sequence straight to the terminal (not through rich)."""
         try:
-            self.console.file.write(sequence)
-            self.console.file.flush()
+            target = sys.__stdout__ if self._external_live is not None else self.console.file
+            if target is not None:
+                target.write(sequence)
+                target.flush()
         except Exception:
             pass
 
@@ -975,11 +995,13 @@ class ConsoleAgentUI(AgentEvents):
             done, self._pending = split_complete_blocks(self._pending)
             if done.strip():
                 self._print_block(done)
-        if self._live is None:
+        if self._live is None and self._live_view is None:
             self._start_spinner("Writing")
         if self._working is not None:
             self._working.chars += len(delta)
             self._working.label = "Writing"
+        if self._external_live is not None:
+            self.refresh_live()
 
     def _flush_reply(self) -> None:
         text, self._pending = self._pending, ""
@@ -987,13 +1009,18 @@ class ConsoleAgentUI(AgentEvents):
         self._print_block(text)
 
     def _start_spinner(self, label: str = "Thinking") -> None:
-        if not self.rich_mode or self._live is not None:
+        if not self.rich_mode or self._live is not None or self._live_view is not None:
             return
         if label == "Thinking" and self._todo:
             label = self._todo
         self._working = _Working(label)
+        view = _StreamView(self, self._working)
+        if self._external_live is not None:
+            self._live_view = view
+            self.refresh_live(force=True)
+            return
         self._live = Live(
-            _StreamView(self, self._working),
+            view,
             console=self.console,
             refresh_per_second=8,
             transient=True,
@@ -1010,6 +1037,11 @@ class ConsoleAgentUI(AgentEvents):
             finally:
                 self._live = None
                 self._working = None
+        if self._live_view is not None:
+            self._live_view = None
+            self._working = None
+            if self._external_live is not None:
+                self.refresh_live(force=True)
         # The block being written was only on the transient display
         if self._pending:
             self._flush_reply()

@@ -291,10 +291,12 @@ class InteractiveMode:
         from joshu.ui.agent_ui import create_console_agent
 
         tui_console = None
+        tui = None
         if PROMPT_TOOLKIT_AVAILABLE:
             from .tui import active_tui
 
-            if active_tui() is not None:
+            tui = active_tui()
+            if tui is not None:
                 tui_console = display.console
 
         try:
@@ -304,6 +306,8 @@ class InteractiveMode:
                 wait_for_mcp=False,
                 console=tui_console,
             )
+            if tui is not None and hasattr(self.agent_ui, "set_external_live"):
+                self.agent_ui.set_external_live(tui.invalidate)
             return True
         except LLMError as e:
             self._show_message(f"Model unavailable: {e}")
