@@ -13,6 +13,7 @@ from __future__ import annotations
 import ctypes
 import io
 import os
+import re
 import sys
 import threading
 import time
@@ -46,13 +47,45 @@ from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import BeforeInput, Processor, Transformation
 from prompt_toolkit.layout.screen import Screen, WritePosition
 from prompt_toolkit.mouse_events import MouseEvent
-from rich.console import Console
+from rich.console import Console, ConsoleDimensions
 
 from joshu.ui import display
 from joshu.ui.display import render_banner_ansi
 from joshu.ui.interactive.keybindings import open_in_editor
 from joshu.ui.interactive.prompt import PLACEHOLDER, get_style, status_bar_fragments
 from joshu.ui.theme import SPINNER_FRAMES, current_theme
+
+# OSC sequences (e.g. taskbar progress \x1b]9;4;...\x07, OSC 8 hyperlinks \x1b]8;...\x1b\\)
+_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Non-SGR CSI sequences (e.g. cursor hide/show \x1b[?25l / \x1b[?25h, cursor motion)
+_NON_SGR_CSI_RE = re.compile(r"\x1b\[[?0-9;]*[A-Za-ln-z]")
+
+
+def _sanitize_ansi(text: str) -> str:
+    """Strip OSC and non-SGR CSI escape sequences and normalize CR/BEL for prompt_toolkit ANSI."""
+    cleaned = _OSC_RE.sub("", text)
+    cleaned = _NON_SGR_CSI_RE.sub("", cleaned)
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "").replace("\x07", "")
+    return cleaned
+
+
+class _DynamicWidthConsole(Console):
+    """Rich Console whose width/height dynamically track the live TUI terminal size."""
+
+    def __init__(self, size_fn: Callable[[], Tuple[int, int]], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._size_fn = size_fn
+
+    @property
+    def size(self) -> ConsoleDimensions:
+        cols, rows = self._size_fn()
+        return ConsoleDimensions(max(20, cols), max(5, rows))
+
+    @size.setter
+    def size(self, new_size: ConsoleDimensions) -> None:
+        self._width = new_size.width
+        self._height = new_size.height
+
 
 # Active TUI instance (used by sub-UIs that need to pause the alternate screen)
 _active_tui: Optional["ResponsiveTUI"] = None
@@ -235,11 +268,14 @@ class ResponsiveTUI:
     # ----------------------------------------------------------- transcript
 
     def append_ansi(self, chunk: str) -> None:
-        """Append ANSI/plain text into the scrolling chat transcript."""
+        """Append sanitized ANSI/plain text into the scrolling chat transcript."""
         if not chunk:
             return
+        cleaned = _sanitize_ansi(chunk)
+        if not cleaned:
+            return
         with self._lock:
-            text = (self._partial_ansi + chunk).replace("\r\n", "\n")
+            text = self._partial_ansi + cleaned
             if text.endswith("\n"):
                 complete, self._partial_ansi = text[:-1], ""
             elif "\n" in text:
@@ -290,17 +326,36 @@ class ResponsiveTUI:
             ],
         ]
 
+    def _live_stream_lines(self, columns: int) -> List[StyleAndTextTuples]:
+        """Render the agent's active streaming/thinking/spinner block in-place (not appended)."""
+        agent_ui = getattr(self.mode, "agent_ui", None)
+        live_view = getattr(agent_ui, "_live_view", None) if agent_ui is not None else None
+        if live_view is not None:
+            buf = io.StringIO()
+            temp = Console(
+                file=buf,
+                width=max(20, columns),
+                force_terminal=True,
+                color_system=self._color_system,  # type: ignore[arg-type]
+            )
+            temp.print(live_view)
+            rendered = _sanitize_ansi(buf.getvalue()).rstrip("\n")
+            if rendered:
+                return [[]] + list(split_lines(to_formatted_text(ANSI(rendered))))
+        return self._working_lines()
+
     def _viewport_fragments(self) -> StyleAndTextTuples:
         cols, rows = self._live_size()
         banner = self._banner_lines(cols)
+        live_lines = self._live_stream_lines(cols)
         with self._lock:
             lines: List[StyleAndTextTuples] = list(banner)
-            if self._transcript_lines or self._partial_ansi or self._busy:
+            if self._transcript_lines or self._partial_ansi or live_lines:
                 lines.append([])
             lines.extend(self._transcript_lines)
             if self._partial_ansi:
                 lines.extend(split_lines(to_formatted_text(ANSI(self._partial_ansi))))
-            lines.extend(self._working_lines())
+            lines.extend(live_lines)
 
             # Reserve rows for the fixed bottom dock (top rule + input + bottom rule + status)
             input_rows = max(1, min(6, self.input_buffer.text.count("\n") + 1))
@@ -557,12 +612,11 @@ class ResponsiveTUI:
     # ------------------------------------------------------- run & preview
 
     def _make_console(self) -> Console:
-        cols, _ = self._live_size()
         sink = _TUIConsoleSink(self.append_ansi)
-        return Console(
+        return _DynamicWidthConsole(
+            self._live_size,
             file=sink,
-            width=max(20, cols),
-            force_terminal=self._color_system is not None,
+            force_terminal=True,
             color_system=self._color_system,  # type: ignore[arg-type]
         )
 
@@ -591,11 +645,18 @@ class ResponsiveTUI:
         _active_tui = self
         display.console = tui_console
         self.mode._show_message = show_message
+        agent_ui = getattr(self.mode, "agent_ui", None)
+        if agent_ui is not None and hasattr(agent_ui, "set_external_live"):
+            agent_ui.console = tui_console
+            agent_ui.set_external_live(self.invalidate)
         self.mode._start_background_work()
         try:
             self._app.run()
         finally:
             _active_tui = None
+            cur_ui = getattr(self.mode, "agent_ui", None)
+            if cur_ui is not None and hasattr(cur_ui, "set_external_live"):
+                cur_ui.set_external_live(None)
             display.console = original_console
             self.mode._show_message = original_show
             self._app = None
