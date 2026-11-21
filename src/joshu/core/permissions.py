@@ -79,6 +79,7 @@ class ApprovalChoice(str, Enum):
 
     YES = "yes"
     ALWAYS = "always"  # yes, and stop asking for this tool (or command) this session
+    ALWAYS_PROJECT = "always_project"  # like ALWAYS, saved for later sessions in this project
     NO = "no"
 
 
@@ -172,16 +173,20 @@ def _url_matches(url: str, pattern: str) -> bool:
 
 @dataclass
 class PermissionRules:
-    """Persistent allow/deny rules (the `permissions` setting)."""
+    """
+    Persistent rules (the `permissions` setting): deny blocks, ask always asks
+    (in every mode but bypass), allow runs without asking.
+    """
 
     allow: List[PermissionRule] = field(default_factory=list)
     deny: List[PermissionRule] = field(default_factory=list)
+    ask: List[PermissionRule] = field(default_factory=list)
 
     @classmethod
     def from_config(cls, data: Optional[Dict[str, Any]]) -> "PermissionRules":
         data = data or {}
         rules = cls()
-        for name in ("allow", "deny"):
+        for name in ("allow", "deny", "ask"):
             for text in data.get(name) or []:
                 try:
                     getattr(rules, name).append(PermissionRule.parse(str(text)))
@@ -193,6 +198,14 @@ class PermissionRules:
         """The first deny rule matching the call, or any part of a chained shell command."""
         for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
             rule = next((r for r in self.deny if r.matches(tool_name, args)), None)
+            if rule is not None:
+                return rule
+        return None
+
+    def asks(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
+        """The first ask rule matching the call, or any part of a chained shell command."""
+        for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
+            rule = next((r for r in self.ask if r.matches(tool_name, args)), None)
             if rule is not None:
                 return rule
         return None
@@ -225,6 +238,42 @@ def _command_part_arguments(tool_name: str, arguments: Dict[str, Any]) -> List[D
     return [{**arguments, "command": part} for part in parts]
 
 
+def project_approvals_file(cwd: Optional[Path] = None) -> Path:
+    """
+    Where a project's "don't ask again" answers are saved: under JOSHU_HOME,
+    never in the project, so a cloned repository can't approve its own commands.
+    """
+    from joshu.core.auto_memory import project_key
+    from joshu.core.paths import joshu_home
+
+    return joshu_home() / "projects" / project_key(cwd) / "approvals.json"
+
+
+def _read_approvals(path: Path) -> Dict[str, List[str]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    return {
+        name: [str(v) for v in data.get(name) or [] if isinstance(v, str)]
+        for name in ("tools", "commands")
+    }
+
+
+def _save_approval(path: Path, kind: str, value: str) -> None:
+    saved = _read_approvals(path)
+    if value in saved[kind]:
+        return
+    saved[kind].append(value)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+    except OSError as e:
+        logger.warning(f"Could not save the approval to {path}: {e}")
+
+
 def bypass_allowed() -> bool:
     """False when the allow_bypass setting (normally managed) forbids bypass mode."""
     from joshu.core.config import get_config_manager
@@ -242,6 +291,7 @@ class PermissionManager:
         sandbox: bool = False,
         sandboxed_shell: bool = False,
         rules: Optional[PermissionRules] = None,
+        approvals_file: Optional[Path] = None,
     ) -> None:
         """
         Args:
@@ -253,6 +303,8 @@ class PermissionManager:
                 so they don't need approval; commands flagged unsafe still do
             rules: Persistent allow/deny rules; defaults to the `permissions`
                 setting
+            approvals_file: Where "don't ask again in this project" answers are
+                kept (project_approvals_file()); None offers only per-session ones
         """
         self.bypass_refused = False
         self.mode = mode
@@ -266,6 +318,11 @@ class PermissionManager:
         self.rules = rules
         self._always_allowed_tools: Set[str] = set()
         self._always_allowed_commands: Set[str] = set()
+        self.approvals_file = approvals_file
+        if approvals_file is not None:
+            saved = _read_approvals(approvals_file)
+            self._always_allowed_tools.update(saved["tools"])
+            self._always_allowed_commands.update(saved["commands"])
         # Auto mode: decides an action that would ask (joshu.core.auto_mode);
         # set by the agent, which knows the request and has a model
         self.reviewer: Optional[Callable[[str, Dict[str, Any]], Any]] = None
@@ -300,7 +357,10 @@ class PermissionManager:
 
         secret = sensitive_reason(tool_name, arguments)
         if secret is not None:
-            if self.rules.allows(tool_name, arguments) is not None:
+            if (
+                self.rules.allows(tool_name, arguments) is not None
+                and self.rules.asks(tool_name, arguments) is None
+            ):
                 return PermissionDecision(True)
             return self._ask(tool_name, arguments, secret, allow_always=False)
 
@@ -310,6 +370,25 @@ class PermissionManager:
             report = assess_command_safety(command, self.sandbox)
             if not report.safe:
                 warning = "; ".join(report.reasons) or f"flagged as {report.danger_level}"
+
+        # An ask rule beats allow rules, saved answers and modes (but not bypass);
+        # plan mode still refuses what it doesn't allow
+        asked_by = self.rules.asks(tool_name, arguments)
+        if (
+            asked_by is not None
+            and warning is None
+            and self.mode != PermissionMode.BYPASS
+            and (
+                self.mode != PermissionMode.PLAN
+                or allowed_in_plan_mode(tool_name, requires_approval)
+            )
+        ):
+            return self._ask(
+                tool_name,
+                arguments,
+                f"the permission rule 'ask {asked_by}' says to ask first",
+                allow_always=False,
+            )
 
         if self.mode == PermissionMode.PLAN:
             if allowed_in_plan_mode(tool_name, requires_approval):
@@ -403,18 +482,37 @@ class PermissionManager:
                 reason += f" They said: {request.feedback}"
             return PermissionDecision(False, reason)
 
-        if choice == ApprovalChoice.ALWAYS and allow_always:
-            self._remember(tool_name, arguments)
+        if choice in (ApprovalChoice.ALWAYS, ApprovalChoice.ALWAYS_PROJECT) and allow_always:
+            self._remember(tool_name, arguments, save=choice == ApprovalChoice.ALWAYS_PROJECT)
 
         return PermissionDecision(True)
 
-    def _remember(self, tool_name: str, arguments: Dict[str, Any]) -> None:
+    def _remember(self, tool_name: str, arguments: Dict[str, Any], save: bool = False) -> None:
         if tool_name == SHELL_TOOL:
             key = command_key(str(arguments.get("command", "")))
-            if key:
-                self._always_allowed_commands.add(key)
+            if not key:
+                return
+            self._always_allowed_commands.add(key)
+            entry = ("commands", key)
         else:
             self._always_allowed_tools.add(tool_name)
+            entry = ("tools", tool_name)
+        if save and self.approvals_file is not None:
+            _save_approval(self.approvals_file, *entry)
+
+    def saved_approvals(self) -> Dict[str, List[str]]:
+        """The answers saved for this project (shown by /permissions)."""
+        if self.approvals_file is None:
+            return {"tools": [], "commands": []}
+        return _read_approvals(self.approvals_file)
+
+    def forget_saved_approvals(self) -> None:
+        """Delete this project's saved answers (they stop applying now)."""
+        saved = self.saved_approvals()
+        self._always_allowed_tools.difference_update(saved["tools"])
+        self._always_allowed_commands.difference_update(saved["commands"])
+        if self.approvals_file is not None and self.approvals_file.exists():
+            self.approvals_file.unlink()
 
     def _is_always_allowed(self, tool_name: str, arguments: Dict[str, Any]) -> bool:
         if tool_name == SHELL_TOOL:

@@ -698,6 +698,13 @@ class ConsoleAgentUI(AgentEvents):
             options.append(
                 (ApprovalChoice.ALWAYS, f"Yes, and don't ask again for {what} this session")
             )
+            if self.can_save_approvals:
+                options.append(
+                    (
+                        ApprovalChoice.ALWAYS_PROJECT,
+                        f"Yes, and don't ask again for {what} in this project",
+                    )
+                )
         options.append((ApprovalChoice.NO, "No, and tell Joshu what to do differently (esc)"))
 
         from joshu.ui.key_listener import paused
@@ -727,6 +734,8 @@ class ConsoleAgentUI(AgentEvents):
 
     # Set by create_console_agent when someone is at the terminal to answer
     can_ask_user = False
+    # Set when "don't ask again in this project" answers can be saved
+    can_save_approvals = False
 
     def show_plan(self, plan: str) -> None:
         """The plan exit_plan_mode asks to carry out, before the approval question."""
@@ -1422,12 +1431,16 @@ def create_console_agent(
 
     if mode is None:
         mode = PermissionMode.from_string(config.get("permission_mode", "default"))
+    from joshu.core.permissions import project_approvals_file
+
     permissions = PermissionManager(
         mode,
         approver=ui.approve if interactive else None,
         sandbox=sandbox,
         sandboxed_shell=sandbox_auto_allow,
+        approvals_file=project_approvals_file() if interactive else None,
     )
+    ui.can_save_approvals = interactive
     agent = Agent(
         permissions=permissions,
         events=ui,

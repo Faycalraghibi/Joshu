@@ -111,7 +111,7 @@ DEFAULT_CONFIG = {
     "model_pricing": {},
     "trusted_projects": [],
     "models": {},
-    "permissions": {"allow": [], "deny": []},
+    "permissions": {"allow": [], "ask": [], "deny": []},
     "diagnostics_enabled": True,
     "diagnostics": {},
     "shell_sandbox": {"mode": "off"},
@@ -244,7 +244,9 @@ class JoshuConfig:
     model_pricing: Dict[str, Any] = field(default_factory=dict)
     trusted_projects: List[str] = field(default_factory=list)
     models: Dict[str, Any] = field(default_factory=dict)
-    permissions: Dict[str, Any] = field(default_factory=lambda: {"allow": [], "deny": []})
+    permissions: Dict[str, Any] = field(
+        default_factory=lambda: {"allow": [], "ask": [], "deny": []}
+    )
     diagnostics_enabled: bool = True
     diagnostics: Dict[str, Any] = field(default_factory=dict)
     shell_sandbox: Dict[str, Any] = field(default_factory=lambda: {"mode": "off"})
@@ -304,12 +306,12 @@ def managed_settings_path() -> Path:
 
 
 def _union_rules(*rule_sets: Any) -> Dict[str, List[str]]:
-    """permissions mappings combined: every allow and deny rule of each, once."""
-    combined: Dict[str, List[str]] = {"allow": [], "deny": []}
+    """permissions mappings combined: every allow, ask and deny rule of each, once."""
+    combined: Dict[str, List[str]] = {"allow": [], "ask": [], "deny": []}
     for rules in rule_sets:
         if not isinstance(rules, dict):
             continue
-        for kind in ("allow", "deny"):
+        for kind in ("allow", "ask", "deny"):
             for rule in rules.get(kind) or []:
                 if rule not in combined[kind]:
                     combined[kind].append(rule)
