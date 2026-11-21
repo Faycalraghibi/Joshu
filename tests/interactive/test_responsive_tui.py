@@ -192,3 +192,45 @@ def test_tui_dynamic_console_width_updates_on_resize(tmp_path, monkeypatch):
 
     tui.render_screen(70, 20)
     assert con.width == 70
+
+
+def test_tui_up_down_recalls_submitted_and_persisted_history(tmp_path, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from joshu.ui.interactive import InteractiveMode
+    from joshu.ui.interactive.history import JsonHistory
+
+    monkeypatch.chdir(tmp_path)
+    hist_path = tmp_path / "input_history.json"
+    hist = JsonHistory(storage_path=hist_path)
+    hist.store_string("persisted one")
+    hist.store_string("persisted two")
+
+    with patch("joshu.ui.interactive.interactive_mode.ContextProvider"):
+        mode = InteractiveMode("claude-sonnet-4-5", sandbox=False, verbose=False)
+    mode.prompt_history = JsonHistory(storage_path=hist_path)
+    mode._handle_user_input = MagicMock(return_value=True)
+
+    tui = ResponsiveTUI(mode, cwd=tmp_path, color_system=None)
+
+    # Startup recalls persisted history with Up/Down
+    tui.input_buffer.auto_up()
+    assert tui.input_buffer.text == "persisted two"
+    tui.input_buffer.auto_up()
+    assert tui.input_buffer.text == "persisted one"
+    tui.input_buffer.auto_down()
+    assert tui.input_buffer.text == "persisted two"
+    tui.input_buffer.auto_down()
+    assert tui.input_buffer.text == ""
+
+    # Submitting 2 messages makes them immediately recallable via Up / Up / Down
+    tui._record_and_reset_input("first prompt")
+    tui._record_and_reset_input("second prompt")
+    assert tui.input_buffer.text == ""
+
+    tui.input_buffer.auto_up()
+    assert tui.input_buffer.text == "second prompt"
+    tui.input_buffer.auto_up()
+    assert tui.input_buffer.text == "first prompt"
+    tui.input_buffer.auto_down()
+    assert tui.input_buffer.text == "second prompt"
