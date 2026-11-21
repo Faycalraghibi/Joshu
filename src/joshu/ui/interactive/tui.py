@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -85,6 +86,16 @@ class _DynamicWidthConsole(Console):
     def size(self, new_size: ConsoleDimensions) -> None:
         self._width = new_size.width
         self._height = new_size.height
+
+
+class _HistoryLoadedSentinel:
+    """Sentinel for Buffer._load_history_task (supports .cancel() during Buffer.reset())."""
+
+    def cancel(self) -> None:
+        pass
+
+
+_HISTORY_LOADED = _HistoryLoadedSentinel()
 
 
 # Active TUI instance (used by sub-UIs that need to pause the alternate screen)
@@ -194,8 +205,10 @@ class ResponsiveTUI:
             history=getattr(interactive_mode, "prompt_history", None),
             completer=completer,
             complete_while_typing=True,
+            enable_history_search=True,
             multiline=False,
         )
+        self._sync_buffer_history()
 
         self._app: Optional[Application] = None
         self.layout = self._build_layout()
@@ -440,6 +453,27 @@ class ResponsiveTUI:
         )
         return Layout(root, focused_element=input_window)
 
+    def _sync_buffer_history(self) -> None:
+        """Populate input_buffer's working history lines in chronological order."""
+        history = getattr(self.mode, "prompt_history", None)
+        entries: List[str] = []
+        if history is not None and hasattr(history, "load_history_strings"):
+            try:
+                entries = list(history.load_history_strings())
+            except Exception:
+                entries = []
+        self.input_buffer._working_lines = deque([*entries, ""])
+        self.input_buffer.working_index = len(entries)
+        self.input_buffer._load_history_task = _HISTORY_LOADED  # type: ignore[assignment]
+
+    def _record_and_reset_input(self, text: str) -> None:
+        """Persist `text` into prompt_history, clear the input buffer, and refresh Up/Down lines."""
+        history = getattr(self.mode, "prompt_history", None)
+        if text and text.strip() and history is not None and hasattr(history, "store_string"):
+            history.store_string(text)
+        self.input_buffer.reset()
+        self._sync_buffer_history()
+
     # --------------------------------------------------------- key bindings
 
     def _build_key_bindings(self) -> KeyBindings:
@@ -456,8 +490,34 @@ class ResponsiveTUI:
                 buf.insert_text("\n")
                 return
             text = buf.text
-            buf.reset()
+            self._record_and_reset_input(text)
             self._handle_submit(text)
+
+        @kb.add("up")
+        def _(event):
+            buf = self.input_buffer
+            if buf.complete_state:
+                buf.complete_previous()
+            else:
+                buf.auto_up(count=event.arg)
+
+        @kb.add("down")
+        def _(event):
+            buf = self.input_buffer
+            if buf.complete_state:
+                buf.complete_next()
+                return
+            at_newest = buf.working_index >= len(buf._working_lines) - 1
+            if not buf.text and at_newest:
+                try:
+                    from joshu.tools.shell_tool import list_background_processes
+
+                    if list_background_processes():
+                        self._handle_submit("/bashes")
+                        return
+                except Exception:
+                    pass
+            buf.auto_down(count=event.arg)
 
         @kb.add("escape", "enter")
         def _(event):
@@ -669,7 +729,7 @@ class ResponsiveTUI:
         self._last_cols, self._last_rows = columns, rows
         if self._app is None:
             # Avoid scheduling an asyncio background task for history loading when rendering offline
-            self.input_buffer._load_history_task = True  # type: ignore[assignment]
+            self.input_buffer._load_history_task = _HISTORY_LOADED  # type: ignore[assignment]
             # Clear FormattedTextControl's per-render caches when rendering offline without app.run()
             for ctrl in self._dynamic_controls:
                 ctrl._fragment_cache.clear()
