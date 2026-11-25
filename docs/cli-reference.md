@@ -91,6 +91,7 @@ and there is no prompt (`joshu -c`, `joshu --resume <id>`), otherwise to `run`.
 - `--image <path>` - Attach an image (repeatable); `@path.png` in the prompt works too
 - `--max-budget-usd <usd>` - Stop when the session has cost this much
 - `--max-request-tokens <n>` - Stop a request after it has used this many tokens
+- `--output-schema <file or JSON>` (also `--json-schema`) - The final answer must be JSON matching this JSON Schema. The JSON is printed; with `--output-format json` it is in `structured_output`. One retry when it doesn't match, then exit code 1 with the errors on stderr. Implies `--print`; not with `stream-json`.
 - `--background`, `-b` - Run it as a background job in its own worktree and return at once (`joshu jobs`)
 - `--system-prompt <text>` - Replace the system prompt for this run
 - `--append-system-prompt <text>` - Add instructions at the end of the system prompt

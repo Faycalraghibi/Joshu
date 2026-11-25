@@ -263,12 +263,17 @@ def execute_agent_prompt(
     agent_options: Optional[Dict[str, Any]] = None,
     session_id: Optional[str] = None,
     fork_session: bool = False,
+    output_schema: Optional[Dict[str, Any]] = None,
 ) -> int:
     """
     Run a prompt through the tool-using agent.
 
+    Args:
+        output_schema: JSON Schema the final answer must match (--output-schema)
+
     Returns:
-        Exit code: 0 on success, 1 on model/config errors, 130 when interrupted.
+        Exit code: 0 on success, 1 on model/config errors or an answer that
+        doesn't match output_schema, 130 when interrupted.
     """
     import json
 
@@ -332,7 +337,22 @@ def execute_agent_prompt(
             Console(stderr=True).print(f"[red]{e}[/red]")
             return 2
         ui.begin_request()
+        structured: Any = None
+        schema_errors: List[str] = []
+        if output_schema is not None:
+            from joshu.core.structured_output import (
+                parse_structured,
+                repair_instruction,
+                schema_instruction,
+            )
+
+            prompt = f"{prompt}\n\n{schema_instruction(output_schema)}"
         response = agent.run(prompt, images=attached)
+        if output_schema is not None:
+            structured, schema_errors = parse_structured(response.text, output_schema)
+            if schema_errors:
+                response = agent.run(repair_instruction(schema_errors))
+                structured, schema_errors = parse_structured(response.text, output_schema)
     except LLMError as e:
         Console(stderr=True).print(f"[red]Model error:[/red] {e}")
         return 1
@@ -345,14 +365,23 @@ def execute_agent_prompt(
         if agent is not None:
             agent.end_session()
 
+    if schema_errors:
+        listed = "\n".join(f"  {e}" for e in schema_errors[:10])
+        Console(stderr=True).print(
+            f"[red]The final answer doesn't match the output schema:[/red]\n{listed}"
+        )
     if output_format == "json":
         payload = {"result": response.text, **response.metadata}
+        if output_schema is not None:
+            payload["structured_output"] = None if schema_errors else structured
         print(json.dumps(payload, ensure_ascii=False))
+    elif output_schema is not None and not schema_errors:
+        print(json.dumps(structured, ensure_ascii=False, indent=2))
     elif headless:
         print(response.text)
     else:
         ui.print_footer(response)
-    return 0
+    return 1 if schema_errors else 0
 
 
 def _restore_session(agent, resume: Optional[str], continue_last: bool) -> bool:
@@ -777,6 +806,14 @@ def run(
     max_request_tokens: Optional[int] = typer.Option(
         None, "--max-request-tokens", help="Stop a request after it has used this many tokens."
     ),
+    output_schema: Optional[str] = typer.Option(
+        None,
+        "--output-schema",
+        "--json-schema",
+        help="JSON Schema (file or inline JSON) the final answer must match; the JSON is "
+        "printed (or put in structured_output with --output-format json). Exit code 1 "
+        "when the answer still doesn't match after one retry.",
+    ),
     background: bool = typer.Option(
         False,
         "--background",
@@ -873,6 +910,19 @@ def run(
             limits.set("max_request_tokens", int(max_request_tokens))
     streaming = "stream-json" in (output_format, input_format)
     headless = print_mode or output_format in ("json", "stream-json") or streaming
+    schema: Optional[Dict[str, Any]] = None
+    if output_schema is not None:
+        from joshu.core.structured_output import SchemaError, load_schema
+
+        if streaming or interactive:
+            console.print("[red]--output-schema works with text or json output only.[/red]")
+            raise typer.Exit(code=2)
+        try:
+            schema = load_schema(output_schema)
+        except SchemaError as e:
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(code=2)
+        headless = True
     if not headless:
         print_banner(_current_model)
 
@@ -930,6 +980,7 @@ def run(
         agent_options=agent_options,
         session_id=session_id,
         fork_session=fork_session,
+        output_schema=schema,
     )
     raise typer.Exit(code=exit_code)
 
