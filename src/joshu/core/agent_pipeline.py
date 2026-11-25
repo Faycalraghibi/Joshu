@@ -129,6 +129,49 @@ class AgentPipelineMixin:
         def __getattr__(self, name: str) -> Any: ...
 
     def _run_tool_calls(self, calls: List[ToolCall]) -> None:
+        self._run_tool_batches(calls)
+        self._attach_read_images(calls)
+
+    def _attach_read_images(self, calls: List[ToolCall]) -> None:
+        """
+        Images read with read_file, as one note after the tool results: tool
+        messages can only carry text, so the model sees the image this way.
+        """
+        if not get_config_manager().get("read_images", True):
+            return
+        from joshu.core.images import ImageError, image_part
+        from joshu.core.llm_client import NOTE_KEY
+        from joshu.core.tool_repair import repair_arguments
+        from joshu.tools.filesystem_tools import IMAGE_ATTACHED, resolve_path
+
+        wanted = {call.id for call in calls}
+        outputs = {
+            m.get("tool_call_id"): str(m.get("content") or "")
+            for m in self.messages
+            if m.get("role") == "tool" and m.get("tool_call_id") in wanted
+        }
+        names: List[str] = []
+        parts: List[Dict[str, Any]] = []
+        for call in calls:
+            if call.name != "read_file" or IMAGE_ATTACHED not in outputs.get(call.id, ""):
+                continue
+            try:
+                path = str(repair_arguments(call.arguments).get("path", ""))
+                parts.append(image_part(resolve_path(path)))
+                names.append(path)
+            except (ValueError, ImageError, OSError) as e:
+                logger.debug(f"Not attaching image from {call.arguments}: {e}")
+        if parts:
+            text = "Images read with read_file: " + ", ".join(names)
+            self.messages.append(
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": text}, *parts],
+                    NOTE_KEY: True,
+                }
+            )
+
+    def _run_tool_batches(self, calls: List[ToolCall]) -> None:
         if not self.parallel_tools or len(calls) <= 1:
             self._run_sequential(calls)
             return

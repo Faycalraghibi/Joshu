@@ -102,6 +102,7 @@ DEFAULT_CONFIG = {
     "a2a_allow_bypass": False,
     # web_fetch refuses localhost and private addresses unless this is true
     "web_fetch_allow_private": False,
+    "read_images": True,
     "context_window": 128000,
     "compact_threshold": 0.8,
     "tool_output_limit": 16000,
@@ -233,6 +234,7 @@ class JoshuConfig:
     allow_bypass: bool = True
     a2a_allow_bypass: bool = False
     web_fetch_allow_private: bool = False
+    read_images: bool = True
     retry_broken_replies: bool = True
     permission_mode: str = "default"
     context_window: int = 128000
