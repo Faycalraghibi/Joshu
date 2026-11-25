@@ -67,6 +67,11 @@ a2a = [
     "uvicorn>=0.29.0",
 ]
 
+# PDF text in read_file
+pdf = [
+    "pypdf>=4.0",
+]
+
 # End-user dependencies (all optional features for production use)
 use = [
     # Semantic memory (vector database and embeddings)

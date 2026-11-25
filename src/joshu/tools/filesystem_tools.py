@@ -302,10 +302,76 @@ def list_directory_tool(
 # READ FILE TOOL
 # =============================================================================
 
+# In read_file's answer for an image; the agent then attaches the image
+IMAGE_ATTACHED = "It is attached after the tool results so you can see it."
+PDF_MAX_PAGES = 20
+
+
+def _page_range(pages: Optional[str], total: int) -> Optional[range]:
+    """'3' or '21-40' as a 0-based range, at most PDF_MAX_PAGES long; None if invalid."""
+    if not pages:
+        return range(0, min(total, PDF_MAX_PAGES))
+    match = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+))?\s*", str(pages))
+    if not match:
+        return None
+    first = int(match.group(1))
+    last = int(match.group(2) or first)
+    if first < 1 or last < first or first > total:
+        return None
+    last = min(last, total, first + PDF_MAX_PAGES - 1)
+    return range(first - 1, last)
+
+
+def _read_pdf(resolved: Path, path: str, pages: Optional[str]) -> Dict[str, Any]:
+    """A PDF's text, by page (needs the pypdf package)."""
+    try:
+        import pypdf
+    except ImportError:
+        pypdf = None
+    if pypdf is None:
+        return {
+            "success": True,
+            "path": path,
+            "content": f"PDF ({resolved.stat().st_size} bytes): reading PDFs needs the pypdf "
+            "package (pip install pypdf). Not shown.",
+            "is_binary": True,
+        }
+    try:
+        reader = pypdf.PdfReader(str(resolved))
+        total = len(reader.pages)
+        wanted = _page_range(pages, total)
+        if wanted is None:
+            return {"success": False, "error": f"Invalid pages '{pages}' (the PDF has {total})"}
+        parts = [
+            f"--- page {n + 1} ---\n{(reader.pages[n].extract_text() or '').strip()}"
+            for n in wanted
+        ]
+    except Exception as e:
+        return {"success": False, "error": f"Could not read the PDF {path}: {e}"}
+    content = "\n\n".join(parts)
+    if len(content) > READ_MAX_CHARS:
+        content = content[:READ_MAX_CHARS] + "\n... (cut)"
+    result: Dict[str, Any] = {
+        "success": True,
+        "path": path,
+        "content": content,
+        "is_binary": False,
+        "pages": f"{wanted.start + 1}-{wanted.stop}",
+        "total_pages": total,
+    }
+    if wanted.stop < total:
+        result["note"] = (
+            f"Pages {wanted.start + 1}-{wanted.stop} of {total}. Read more with "
+            f"pages='{wanted.stop + 1}-{min(total, wanted.stop + PDF_MAX_PAGES)}'."
+        )
+    return result
+
 
 @register_tool(
     name="read_file",
-    description="Read a file (optionally a line range with start_line/end_line). Read a file before editing it.",
+    description="Read a file (optionally a line range with start_line/end_line). Read a file "
+    "before editing it. Images (png, jpg, gif, webp) are shown to you; PDFs are read as text, "
+    "20 pages at a time (pages='21-40').",
     parameters={
         "type": "object",
         "properties": {
@@ -325,6 +391,10 @@ def list_directory_tool(
                 "type": "string",
                 "description": "File encoding (default: utf-8)",
             },
+            "pages": {
+                "type": "string",
+                "description": "PDF only: pages to read, e.g. '3' or '21-40' (at most 20)",
+            },
         },
         "required": ["path"],
     },
@@ -336,6 +406,7 @@ def read_file_tool(
     start_line: Optional[int] = None,
     end_line: Optional[int] = None,
     encoding: str = "utf-8",
+    pages: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Read content from a file.
@@ -345,9 +416,11 @@ def read_file_tool(
         start_line: Starting line (1-indexed)
         end_line: Ending line (1-indexed, inclusive)
         encoding: File encoding
+        pages: PDF pages to read ("3", "21-40")
 
     Returns:
-        Dictionary with file content
+        Dictionary with file content. For an image, is_image is set and the
+        agent attaches the image after the tool results (IMAGE_ATTACHED).
     """
     try:
         resolved = resolve_path(path)
@@ -357,6 +430,29 @@ def read_file_tool(
 
         if not resolved.is_file():
             return {"success": False, "error": f"Not a file: {path}"}
+
+        from joshu.core import images
+
+        suffix = resolved.suffix.lower()
+        if suffix in images.IMAGE_TYPES:
+            size = resolved.stat().st_size
+            if size > images.MAX_IMAGE_BYTES:
+                return {
+                    "success": True,
+                    "path": path,
+                    "content": f"Image ({size} bytes): too large to show "
+                    f"(the limit is {images.MAX_IMAGE_BYTES} bytes).",
+                    "is_binary": True,
+                }
+            return {
+                "success": True,
+                "path": path,
+                "content": f"Image ({size} bytes, {images.IMAGE_TYPES[suffix]}). {IMAGE_ATTACHED}",
+                "is_binary": True,
+                "is_image": True,
+            }
+        if suffix == ".pdf":
+            return _read_pdf(resolved, path, pages)
 
         raw = resolved.read_bytes()
         # A binary file (a NUL byte near the start) is described, not dumped:

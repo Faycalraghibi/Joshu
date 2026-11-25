@@ -152,7 +152,7 @@ to your user config.
 
 | Tool | Purpose | Asks first |
 |---|---|---|
-| `read_file`, `list_directory`, `glob`, `search_file_content` | Explore the workspace | no |
+| `read_file`, `list_directory`, `glob`, `search_file_content` | Explore the workspace. `read_file` shows images (png, jpg, gif, webp, up to 5 MB) to the model and reads PDFs as text, 20 pages a call (`pages: "21-40"`, needs `pypdf`: `pip install "joshu[pdf]"`). Set `read_images: false` for a model without image input | no |
 | `replace` | Exact-string edit | yes |
 | `write_file` | Create or overwrite a file | yes |
 | `delete_file` | Delete one file in the workspace (not a folder); undone by `/rewind` | yes |
