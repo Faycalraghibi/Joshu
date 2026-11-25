@@ -20,6 +20,14 @@ class TransportType(str, Enum):
     SSE = "sse"
 
 
+_TRANSPORT_ALIASES = {
+    "streamable-http": "http",
+    "streamable_http": "http",
+    "streamablehttp": "http",
+    "https": "http",
+}
+
+
 @dataclass
 class MCPServerConfig:
     """
@@ -36,6 +44,8 @@ class MCPServerConfig:
         exclude_tools: Blacklist of tool names to exclude
         enabled: Whether this server is enabled
         timeout: Connection timeout in seconds
+        headers: HTTP headers for HTTP/SSE servers (${VAR} is expanded)
+        headers_helper: Command printing a JSON object of more headers
     """
 
     name: str
@@ -48,6 +58,8 @@ class MCPServerConfig:
     exclude_tools: List[str] = field(default_factory=list)
     enabled: bool = True
     timeout: int = 30
+    headers: Dict[str, str] = field(default_factory=dict)
+    headers_helper: Optional[str] = None
 
     def validate(self) -> bool:
         """Validate the server configuration."""
@@ -62,11 +74,16 @@ class MCPServerConfig:
     @classmethod
     def from_dict(cls, name: str, data: Dict[str, Any]) -> "MCPServerConfig":
         """Create from dictionary configuration."""
-        transport_str = data.get("transport", "stdio")
+        # "transport" (Joshu) or "type" (Claude Code .mcp.json); a url alone means HTTP
+        transport_str = str(data.get("transport") or data.get("type") or "").lower()
+        transport_str = _TRANSPORT_ALIASES.get(transport_str, transport_str)
+        if not transport_str:
+            transport_str = "http" if data.get("url") and not data.get("command") else "stdio"
         try:
             transport = TransportType(transport_str)
         except ValueError:
             transport = TransportType.STDIO
+        headers = data.get("headers") or {}
 
         return cls(
             name=name,
@@ -79,6 +96,10 @@ class MCPServerConfig:
             exclude_tools=data.get("exclude_tools", []),
             enabled=data.get("enabled", True),
             timeout=data.get("timeout", 30),
+            headers={str(k): str(v) for k, v in headers.items()}
+            if isinstance(headers, dict)
+            else {},
+            headers_helper=data.get("headers_helper") or data.get("headersHelper"),
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -101,6 +122,10 @@ class MCPServerConfig:
             result["include_tools"] = self.include_tools
         if self.exclude_tools:
             result["exclude_tools"] = self.exclude_tools
+        if self.headers:
+            result["headers"] = self.headers
+        if self.headers_helper:
+            result["headers_helper"] = self.headers_helper
 
         return result
 

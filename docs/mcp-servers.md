@@ -91,10 +91,12 @@ Joshu also supports the standard `mcp.json` format used by Claude Desktop. Creat
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `transport` | string | `stdio` or `http` |
+| `transport` (or `type`) | string | `stdio`, `http` (streamable HTTP) or `sse` (older HTTP+SSE); a server with only a `url` is `http` |
 | `command` | string | Command for stdio transport |
 | `args` | list | Command arguments |
 | `url` | string | URL for HTTP transport |
+| `headers` | dict | HTTP headers sent to the server; `${VAR}` is replaced by the environment variable |
+| `headers_helper` | string | Command that prints a JSON object of more headers (run at connect, 15 s limit) |
 | `enabled` | boolean | Enable/disable server |
 | `timeout` | integer | Connection timeout (seconds) |
 | `include_tools` | list | Whitelist of tool names |
@@ -136,7 +138,19 @@ myserver:
   transport: "http"
   url: "https://api.example.com/mcp"
   timeout: 60
+  headers:
+    Authorization: "Bearer ${MYSERVER_TOKEN}"
 ```
+
+Joshu asks for MCP protocol version 2025-06-18 and uses the version the
+server answers. The session id the server gives (`Mcp-Session-Id`) and the
+protocol version are sent with every later request, and the session is ended
+(DELETE) when Joshu disconnects.
+
+`transport: "sse"` is the older HTTP+SSE transport: Joshu opens the event
+stream, posts requests to the endpoint the server names and reads the
+replies from the stream. A server that doesn't open such a stream is used
+over streamable HTTP instead.
 
 ## Prompts and resources
 
