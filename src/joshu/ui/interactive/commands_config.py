@@ -101,7 +101,13 @@ class ConfigCommands:
         self.interactive_mode.model = model
         if agent is not None:
             agent.client = client
-            window = getattr(client, "context_window", None)
+            from joshu.core.model_catalog import known_context_window
+
+            window = getattr(client, "context_window", None) or (
+                None
+                if self.config_manager.is_set("context_window")
+                else known_context_window(client.model)
+            )
             if window:
                 agent.context_window = window
         show(f"Switched to {client.model} for this conversation (joshu use {model} to keep it).")

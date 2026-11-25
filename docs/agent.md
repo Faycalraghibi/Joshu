@@ -611,7 +611,7 @@ sub-agents are included.
 | `permission_mode` | `default` | See above |
 | `agent_max_turns` | `50` | Model calls per request before stopping |
 | `self_review` | `true` | One check of the work against the request before finishing, when files were edited or commands run |
-| `context_window` | `128000` | Model context size in tokens |
+| `context_window` | `128000` | Model context size in tokens; when unset, the model's own window for known families (Claude, GPT, Gemini), else 128000 |
 | `compact_threshold` | `0.8` | Fraction of the window that triggers compaction |
 | `tool_output_limit` | `16000` | Max characters of one tool result sent to the model (`read_file` returns up to ~40,000 in whole lines) |
 | `clear_tool_results_at` | `60000` | Clear old tool results past this many tokens (0 = never) |
