@@ -194,9 +194,14 @@ class Agent(
             if temperature is not None
             else (float(configured) if configured is not None else 0.2)
         )
+        from joshu.core.model_catalog import known_context_window
+
+        # A named model's window, then the setting, then the model family's
         self.context_window = (
             context_window
             or getattr(self.client, "context_window", None)
+            or (config.get("context_window") if config.is_set("context_window") else None)
+            or known_context_window(getattr(self.client, "model", None))
             or config.get("context_window", 128000)
         )
         self.compact_threshold = compact_threshold or config.get("compact_threshold", 0.8)

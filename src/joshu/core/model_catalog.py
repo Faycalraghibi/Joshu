@@ -51,6 +51,36 @@ class NamedModel:
     context_window: Optional[int] = None
 
 
+# Context windows of model families, for when neither a named model nor the
+# context_window setting gives one. Matched in order against the model id
+# (lowercase, provider prefix removed, dots as dashes).
+_KNOWN_WINDOWS = [
+    (r"claude-(fable|mythos)-", 1_000_000),
+    (r"claude-(opus|sonnet|haiku)-5", 1_000_000),
+    (r"claude-opus-4-[6-9]", 1_000_000),
+    (r"claude-sonnet-4-6", 1_000_000),
+    (r"claude-", 200_000),
+    (r"gpt-4-1", 1_047_576),
+    (r"gpt-5", 400_000),
+    (r"gpt-4o", 128_000),
+    (r"o[134](-|$)", 200_000),
+    (r"gemini-(1-5|2|3)", 1_048_576),
+]
+
+
+def known_context_window(model: Optional[str]) -> Optional[int]:
+    """The context window of a known model family, or None."""
+    import re
+
+    name = (model or "").lower().rsplit("/", 1)[-1].replace(".", "-")
+    if name.startswith("anthropic-") or "-anthropic-" in name:
+        name = name[name.index("anthropic-") + len("anthropic-") :]
+    for pattern, window in _KNOWN_WINDOWS:
+        if re.match(pattern, name):
+            return window
+    return None
+
+
 def list_models(provider: Any) -> List[ModelInfo]:
     """
     Models served by `provider` (a joshu.core.providers.Provider), sorted by id.

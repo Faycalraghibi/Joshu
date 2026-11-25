@@ -436,6 +436,13 @@ class ConfigManager:
         self._rebuild()
         return ok
 
+    def is_set(self, key: str) -> bool:
+        """Whether a settings file (or set()) gives `key` a value, rather than the default."""
+        if not self.layered:
+            return getattr(self.config, key, None) != DEFAULT_CONFIG.get(key)
+        sources = [*self._layer_data, self._user_data, self._project_data, self._managed_data]
+        return any(key in data for data in sources)
+
     def locked_keys(self) -> List[str]:
         """Settings fixed by managed settings (permissions rules only add, so not listed)."""
         return sorted(k for k in self._managed_data if k != "permissions")

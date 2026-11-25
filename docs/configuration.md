@@ -146,7 +146,7 @@ permissions:                 # added to everyone's rules, which can't drop them
 | `thinking` | string | `on` | Reasoning models' thinking: `on` (the model's default), `off`, or `auto` (skip it on the call right after successful reads and searches). Uses the provider's `no_thinking_options` (set for NVIDIA, vLLM and OpenRouter); other providers ignore it. A request saying "think hard", "think harder" or "ultrathink" always thinks, with the provider's `high_effort_options` (OpenRouter: `reasoning.effort: high`; set e.g. `{"reasoning_effort": "high"}` for an OpenAI reasoning model) |
 | `allow_bypass` | boolean | `true` | `false` forbids bypass mode everywhere; meant for managed settings |
 | `retry_broken_replies` | boolean | `true` | Send a broken final reply back to the model (a tool call written as text, or a few words right after a failed tool call), up to twice per request |
-| `context_window` | integer | `128000` | Model context size in tokens |
+| `context_window` | integer | `128000` | Model context size in tokens; when unset, the model's own window for known families (Claude, GPT, Gemini), else 128000 |
 | `clear_tool_results_at` | integer | `60000` | Clear old tool results past this many tokens (at most half the window; 0 = never) |
 | `compact_threshold` | float | `0.8` | Fraction of the window that triggers compaction |
 | `tool_output_limit` | integer | `16000` | Max characters of one tool result sent to the model |
