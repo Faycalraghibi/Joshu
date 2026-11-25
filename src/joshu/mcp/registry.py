@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Set
 from joshu.mcp.exceptions import MCPConfigurationError, MCPConnectionError
 from joshu.mcp.schemas import MCPServerConfig, TransportType
 from joshu.mcp.transports.base import MCPTransport
-from joshu.mcp.transports.http import HTTPTransport
+from joshu.mcp.transports.http import HTTPTransport, SSETransport
 from joshu.mcp.transports.stdio import StdioTransport
 
 logger = logging.getLogger(__name__)
@@ -274,8 +274,10 @@ class MCPServerRegistry:
         """
         if config.transport == TransportType.STDIO:
             return StdioTransport(config)
-        elif config.transport in (TransportType.HTTP, TransportType.SSE):
+        elif config.transport == TransportType.HTTP:
             return HTTPTransport(config)
+        elif config.transport == TransportType.SSE:
+            return SSETransport(config)
         else:
             raise MCPConfigurationError(f"Unknown transport type: {config.transport}", config.name)
 
