@@ -564,6 +564,11 @@ class AgentConversationMixin:
         cost = request_cost(usage, getattr(self.client, "model", ""), self._pricing)
         with self._usage_lock:
             self.cost.add(cost)
+        from joshu.core.telemetry import get_telemetry
+
+        exporter = get_telemetry()
+        if exporter is not None and isinstance(cost, (int, float)):
+            exporter.add_cost(float(cost), str(getattr(self.client, "model", "")))
 
     def _add_usage(self, usage: Dict[str, int]) -> None:
         with self._usage_lock:
@@ -649,6 +654,11 @@ class AgentConversationMixin:
             self.trace.append(entry)
             if len(self.trace) > MAX_TRACE:
                 del self.trace[: len(self.trace) - MAX_TRACE]
+        from joshu.core.telemetry import get_telemetry
+
+        exporter = get_telemetry()
+        if exporter is not None:
+            exporter.record(entry, self.session_id)
 
     def _think_now(self) -> bool:
         """
