@@ -212,9 +212,19 @@ goes back and closes. `/bashes list` prints the list instead.
 
 `/rewind` removes the requests and everything the agent did for them from the
 conversation, restores files the agent edited meanwhile, and puts the first
-removed request back in the prompt so you can edit and resend it. Changes
-made by shell commands are not undone, and requests already summarized by
-compaction can't be rewound.
+removed request back in the prompt so you can edit and resend it. Requests
+already summarized by compaction can't be rewound.
+
+In a git repository, Joshu also records the project's files before each
+request in a hidden repository under `~/.joshu/checkpoints/` (never in the
+project or its `.git`; `.gitignore` rules apply). `/rewind` restores that
+snapshot, so changes made by shell commands are undone too, and it works
+after `--resume`. Anything changed since, by you as well, goes back to the
+snapshot: the state just before the rewind is kept as a snapshot whose id
+`/rewind` prints. Turn it off with `shadow_checkpoints: false`. Without a
+snapshot (outside a git repository, or off), only the agent's own file edits
+are restored and shell changes stay. `/undo` restores only the agent's file
+edits.
 
 ## Special Commands
 

@@ -200,6 +200,9 @@ class Rewind:
 
     prompts: List[str]
     files: List[Path]
+    # Set when a project snapshot was restored (shell changes undone too):
+    # the snapshot of the state just before the rewind
+    restore_point: Optional[str] = None
 
 
 class AgentConversationMixin:
@@ -267,12 +270,38 @@ class AgentConversationMixin:
         self.messages = self.messages[:cut]
         first_removed = self._request_count - count + 1
         undone = self.checkpoints.undo_since(first_removed)
+        changed = {p for c in undone for p in c.files}
+        restored = self._shadow_rewind(first_removed)
+        changed |= set(restored or [])
         self._request_count = first_removed - 1
         self._pending_notes = []
-        files = sorted({p for c in undone for p in c.files}, key=str)
+        files = sorted(changed, key=str)
         if self.persist:
             self._save()
-        return Rewind(prompts=removed, files=files)
+        restore_point = (
+            getattr(self._shadow, "restore_point", None) if restored is not None else None
+        )
+        return Rewind(prompts=removed, files=files, restore_point=restore_point)
+
+    def _shadow_rewind(self, first_removed: int) -> Optional[List[Path]]:
+        """
+        Restore the project snapshot taken before request `first_removed`
+        (undoes shell changes too). The changed paths, or None when there was
+        no snapshot to restore.
+        """
+        snapshot = self.shadow_snapshots.get(first_removed)
+        for number in [n for n in self.shadow_snapshots if n >= first_removed]:
+            del self.shadow_snapshots[number]
+        shadow = self._shadow_repo()
+        if snapshot is None or shadow is None:
+            return None
+        from joshu.core.shadow_checkpoints import ShadowError
+
+        try:
+            return shadow.restore(snapshot)
+        except ShadowError as e:
+            logger.warning(f"Could not restore the project snapshot: {e}")
+            return None
 
     def compact(self, focus: str = "") -> Optional[tuple]:
         """
@@ -316,6 +345,7 @@ class AgentConversationMixin:
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.cost = CostTracker()
         self.checkpoints = CheckpointStore()
+        self.shadow_snapshots = {}
         self._pending_notes = []
         self._request_count = 0
         # Nothing from the old conversation leaks into the new one
@@ -347,6 +377,9 @@ class AgentConversationMixin:
         self.cost = CostTracker.from_dict(session.get("cost"))
         self.trace = list(session.get("trace") or [])
         self._request_count = len(self._request_indices())
+        self.shadow_snapshots = {
+            int(k): str(v) for k, v in (session.get("shadow_snapshots") or {}).items()
+        }
 
     def _save(self) -> None:
         from joshu.core.sessions import save_session

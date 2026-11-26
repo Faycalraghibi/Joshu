@@ -222,6 +222,11 @@ class Agent(
         self.persist = persist and not is_subagent
         self.is_subagent = is_subagent
         self.depth = depth
+        # Request number -> snapshot id in the hidden git repository
+        # (joshu.core.shadow_checkpoints), saved with the session
+        self.shadow_snapshots: Dict[int, str] = {}
+        self._shadow: Any = None
+        self._shadow_off = False
         self.workspace = Path(workspace).resolve() if workspace else None
         self.stream = stream
 
@@ -376,6 +381,7 @@ class Agent(
         self._request_text = prompt
         self._auto_review_cache.clear()
         self.checkpoints.begin(prompt, self._request_count)
+        self._shadow_snapshot(prompt)
         content = prompt
         notes = list(self._pending_notes)
         self._pending_notes = []
@@ -535,6 +541,33 @@ class Agent(
                 "stopped": "max_turns",
             },
         )
+
+    def _shadow_repo(self) -> Any:
+        """The project's snapshot repository, or None (off, a sub-agent, not a git repo)."""
+        if self._shadow_off or self.is_subagent:
+            return None
+        if not get_config_manager().get("shadow_checkpoints", True):
+            return None
+        if self._shadow is None:
+            from joshu.core.shadow_checkpoints import ShadowRepo
+
+            self._shadow = ShadowRepo.for_project(Path(self.cwd))
+            if self._shadow is None:
+                self._shadow_off = True
+        return self._shadow
+
+    def _shadow_snapshot(self, prompt: str) -> None:
+        """Record the project before this request, for /rewind."""
+        shadow = self._shadow_repo()
+        if shadow is None:
+            return
+        from joshu.core.shadow_checkpoints import ShadowError
+
+        try:
+            self.shadow_snapshots[self._request_count] = shadow.snapshot(prompt)
+        except ShadowError as e:
+            logger.warning(f"Project snapshots are off for this session: {e}")
+            self._shadow_off = True
 
     def current_effort(self) -> Optional[str]:
         """
