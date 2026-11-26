@@ -92,6 +92,9 @@ def save_session(agent: "Agent") -> Path:
         "cost": agent.cost.as_dict(),
         "messages": messages,
         "trace": list(getattr(agent, "trace", []) or []),
+        "shadow_snapshots": {
+            str(k): v for k, v in (getattr(agent, "shadow_snapshots", None) or {}).items()
+        },
     }
 
     directory = sessions_dir()

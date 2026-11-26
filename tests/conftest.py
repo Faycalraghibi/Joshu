@@ -112,6 +112,9 @@ def _isolated_config(monkeypatch, tmp_path):
     manager.set("self_review", False)
     manager.set("retry_broken_replies", False)
     manager.set("verify_command", "off")
+    # Agents would snapshot the Joshu checkout itself before every request;
+    # tests/core/test_shadow_checkpoints.py turns it on in its own repository
+    manager.set("shadow_checkpoints", False)
     monkeypatch.setattr(config_module, "_config_manager_instance", manager)
 
 

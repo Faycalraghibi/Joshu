@@ -225,7 +225,13 @@ class SessionCommands:
         if rewind.files:
             lines.append("Restored files:")
             lines += [f"  {agent._display_path(p)}" for p in rewind.files]
-        lines.append("Changes made by shell commands are not undone.")
+        if rewind.restore_point:
+            lines.append(
+                "The project was restored from its snapshot, shell changes included. "
+                f"The state before this rewind is snapshot {rewind.restore_point[:12]}."
+            )
+        else:
+            lines.append("Changes made by shell commands are not undone.")
         self.interactive_mode._show_message("\n".join(lines))
         # Offer the first dropped request for editing and resending
         self.interactive_mode.type_ahead = rewind.prompts[0] if rewind.prompts else ""
