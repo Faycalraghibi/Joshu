@@ -244,9 +244,9 @@ class OpenAIChatClient:
         """
         Run one completion (always streamed), passing text to `on_text` when given.
         `thinking=False` asks a reasoning model not to think first, where the
-        provider has a switch for it (no_thinking_options). `effort="high"` asks
-        for more reasoning where the provider has a setting for it
-        (high_effort_options).
+        provider has a switch for it (no_thinking_options). `effort` (low ...
+        max) sets the reasoning effort where the provider has a setting for it
+        (high_effort_options, with "high" replaced by the level).
         """
         messages = wire_messages(messages)
         if self.cache_breakpoints:
@@ -266,8 +266,8 @@ class OpenAIChatClient:
         extra_body = dict(self.extra_body)
         if thinking is False and self.no_thinking_options:
             extra_body = _merged(extra_body, self.no_thinking_options)
-        elif effort == "high" and self.high_effort_options:
-            extra_body = _merged(extra_body, self.high_effort_options)
+        elif effort in EFFORT_LEVELS and self.high_effort_options:
+            extra_body = _merged(extra_body, _effort_options(self.high_effort_options, effort))
         if extra_body:
             request["extra_body"] = extra_body
         if timeout is not None:
@@ -360,6 +360,23 @@ class OpenAIChatClient:
 
 def _ignore(_text: str) -> None:
     pass
+
+
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
+
+
+def openai_effort(level: str) -> str:
+    """An effort level as OpenAI-style reasoning effort (low, medium, high)."""
+    return level if level in ("low", "medium", "high") else "high"
+
+
+def _effort_options(options: Any, level: str) -> Any:
+    """A provider's high-effort options with "high" replaced by `level` (mapped)."""
+    if isinstance(options, dict):
+        return {k: _effort_options(v, level) for k, v in options.items()}
+    if options == "high":
+        return openai_effort(level)
+    return options
 
 
 def _merged(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:

@@ -806,6 +806,11 @@ def run(
     max_request_tokens: Optional[int] = typer.Option(
         None, "--max-request-tokens", help="Stop a request after it has used this many tokens."
     ),
+    effort: Optional[str] = typer.Option(
+        None,
+        "--effort",
+        help="Reasoning effort for this run: low, medium, high, xhigh or max.",
+    ),
     output_schema: Optional[str] = typer.Option(
         None,
         "--output-schema",
@@ -908,6 +913,14 @@ def run(
             limits.set("max_budget_usd", float(max_budget_usd))
         if max_request_tokens is not None:
             limits.set("max_request_tokens", int(max_request_tokens))
+    if effort is not None:
+        from joshu.core.config import get_config_manager
+
+        if not get_config_manager().set("effort", effort):
+            console.print(
+                f"[red]Unknown effort '{effort}'. Use low, medium, high, xhigh or max.[/red]"
+            )
+            raise typer.Exit(code=2)
     streaming = "stream-json" in (output_format, input_format)
     headless = print_mode or output_format in ("json", "stream-json") or streaming
     schema: Optional[Dict[str, Any]] = None

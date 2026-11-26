@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -51,6 +52,23 @@ MAX_RETRY_AFTER = 30.0
 # Extended thinking needs a budget of at least 1,024 tokens below max_tokens
 MIN_THINKING_BUDGET = 1024
 MAX_THINKING_BUDGET = 16384
+# Budget per effort level, for models with budget-based extended thinking
+EFFORT_BUDGETS = {"low": 2048, "medium": 8192, "high": 16384, "xhigh": 32768, "max": 65536}
+
+# Models whose thinking is adaptive (steered by output_config.effort, not a
+# budget; "enabled" with budget_tokens is refused): Opus 4.6+, Sonnet 4.6+,
+# and every 5.x family model
+_ADAPTIVE = re.compile(
+    r"claude-(?:(?:fable|mythos)-|(?:opus|sonnet|haiku)-5|opus-4-[6-9]|sonnet-4-[6-9])"
+)
+# Budget-thinking models that still take an effort level (up to high)
+_EFFORT_WITH_BUDGET = re.compile(r"claude-opus-4-5")
+
+
+def uses_adaptive_thinking(model: str) -> bool:
+    """Whether the model thinks adaptively (effort-steered) rather than with a budget."""
+    return bool(_ADAPTIVE.search((model or "").lower().replace(".", "-")))
+
 
 FINISH_REASONS = {
     "end_turn": "stop",
@@ -126,17 +144,28 @@ class AnthropicChatClient:
         timeout: Optional[float] = None,
     ) -> AssistantTurn:
         """
-        Run one completion (always streamed). Extended thinking is on for
-        `effort="high"` (or `thinking=True`) and off otherwise, which is how
-        the Messages API works: reasoning is something you ask for. As with
-        the OpenAI client, an explicit `thinking=False` wins.
+        Run one completion (always streamed).
+
+        Adaptive models (uses_adaptive_thinking) think on their own; `effort`
+        (low ... max) goes in output_config, and thinking is never sent as
+        disabled (some of them refuse it). Older models use budget thinking:
+        on when an effort is given (or `thinking=True`), with a budget that
+        grows with the level, and off otherwise. An explicit `thinking=False`
+        wins.
         """
+        if uses_adaptive_thinking(self.model):
+            payload = self._payload(
+                messages, tools, max_tokens, temperature, False, effort=effort, adaptive=True
+            )
+            return self._send(payload, on_text or _ignore, on_reasoning, timeout)
         use_thinking = (
             thinking is not False
-            and (effort == "high" or thinking is True)
+            and (effort in EFFORT_BUDGETS or thinking is True)
             and max_tokens > MIN_THINKING_BUDGET
         )
-        payload = self._payload(messages, tools, max_tokens, temperature, use_thinking)
+        payload = self._payload(
+            messages, tools, max_tokens, temperature, use_thinking, effort=effort
+        )
         return self._send(payload, on_text or _ignore, on_reasoning, timeout)
 
     # --------------------------------------------------------------- request
@@ -148,8 +177,10 @@ class AnthropicChatClient:
         max_tokens: int,
         temperature: float,
         use_thinking: bool,
+        effort: Optional[str] = None,
+        adaptive: bool = False,
     ) -> Dict[str, Any]:
-        system, converted = convert_messages(messages, include_thinking=use_thinking)
+        system, converted = convert_messages(messages, include_thinking=use_thinking or adaptive)
         payload: Dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens,
@@ -160,9 +191,17 @@ class AnthropicChatClient:
             payload["system"] = system
         if tools:
             payload["tools"] = convert_tools(tools)
-        if use_thinking:
-            budget = min(MAX_THINKING_BUDGET, max(MIN_THINKING_BUDGET, max_tokens // 2))
+        if adaptive:
+            # Thinking may happen on any call: no temperature (only the default is allowed)
+            if effort in EFFORT_BUDGETS:
+                payload["output_config"] = {"effort": effort}
+        elif use_thinking:
+            wanted = EFFORT_BUDGETS.get(effort or "", MAX_THINKING_BUDGET)
+            budget = min(wanted, max(MIN_THINKING_BUDGET, max_tokens // 2))
             payload["thinking"] = {"type": "enabled", "budget_tokens": budget}
+            if effort in EFFORT_BUDGETS and _EFFORT_WITH_BUDGET.search(self.model):
+                capped = effort if effort in ("low", "medium") else "high"
+                payload["output_config"] = {"effort": capped}
             # The API only allows the default temperature while thinking
         else:
             payload["temperature"] = min(max(float(temperature), 0.0), 1.0)

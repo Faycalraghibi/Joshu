@@ -107,8 +107,10 @@ class OpenAIResponsesClient:
         timeout: Optional[float] = None,
     ) -> AssistantTurn:
         """Run one Responses API completion (always streamed)."""
-        use_high_reasoning = thinking is not False and effort == "high"
-        payload = self._payload(messages, tools, max_tokens, temperature, use_high_reasoning)
+        from joshu.core.llm_client import EFFORT_LEVELS, openai_effort
+
+        level = openai_effort(effort) if thinking is not False and effort in EFFORT_LEVELS else None
+        payload = self._payload(messages, tools, max_tokens, temperature, level)
         return self._send(payload, on_text or _ignore, on_reasoning, timeout)
 
     # --------------------------------------------------------------- request
@@ -119,7 +121,7 @@ class OpenAIResponsesClient:
         tools: Optional[List[Dict[str, Any]]],
         max_tokens: int,
         temperature: float,
-        use_high_reasoning: bool,
+        reasoning_effort: Optional[str],
     ) -> Dict[str, Any]:
         instructions, input_items = convert_messages(messages)
         payload: Dict[str, Any] = {
@@ -132,8 +134,8 @@ class OpenAIResponsesClient:
             payload["instructions"] = instructions
         if tools:
             payload["tools"] = convert_tools(tools)
-        if use_high_reasoning:
-            payload["reasoning"] = {"effort": "high", "summary": "auto"}
+        if reasoning_effort:
+            payload["reasoning"] = {"effort": reasoning_effort, "summary": "auto"}
         else:
             payload["temperature"] = float(temperature)
         if self.extra_body:

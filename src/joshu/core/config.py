@@ -91,6 +91,9 @@ DEFAULT_CONFIG = {
     # Reasoning models' thinking: auto (skip it right after successful reads and
     # searches, where it mostly costs time), on (the model's default), or off
     "thinking": "auto",
+    # Reasoning effort sent to the model: "" (the provider's default), low,
+    # medium, high, xhigh or max (/effort, --effort)
+    "effort": "",
     # Send a broken final reply (a tool call written as text, a few words right
     # after a failed tool call) back to the model, up to twice per request
     "retry_broken_replies": True,
@@ -133,6 +136,11 @@ def _coerce_config_value(key: str, value: Any) -> Tuple[bool, Any]:
         return True, value
 
     default = DEFAULT_CONFIG[key]
+
+    if key == "effort":
+        text = str(value or "").strip().lower()
+        text = "" if text in ("auto", "default", "none") else text
+        return text in ("", "low", "medium", "high", "xhigh", "max"), text
 
     # lsp: false, or {language: command}
     if key == "lsp":
@@ -231,6 +239,7 @@ class JoshuConfig:
     hook_model: str = ""
     verify_timeout: int = 300
     thinking: str = "auto"
+    effort: str = ""
     allow_bypass: bool = True
     a2a_allow_bypass: bool = False
     web_fetch_allow_private: bool = False
