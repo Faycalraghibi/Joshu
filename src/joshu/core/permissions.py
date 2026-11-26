@@ -344,6 +344,17 @@ class PermissionManager:
         self, tool_name: str, arguments: Dict[str, Any], requires_approval: bool
     ) -> PermissionDecision:
         """Check (and if needed ask about) one tool call."""
+        decision = self._check(tool_name, arguments, requires_approval)
+        from joshu.core.telemetry import get_telemetry
+
+        exporter = get_telemetry()
+        if exporter is not None:
+            exporter.permission(tool_name, decision.allowed)
+        return decision
+
+    def _check(
+        self, tool_name: str, arguments: Dict[str, Any], requires_approval: bool
+    ) -> PermissionDecision:
         # Saving a memory changes what every later session is told: an edit
         memory_write = is_memory_write(tool_name, arguments)
         if memory_write:

@@ -107,6 +107,7 @@ DEFAULT_CONFIG = {
     "web_fetch_allow_private": False,
     "read_images": True,
     "shadow_checkpoints": True,
+    "telemetry_otlp_endpoint": "",
     "context_window": 128000,
     "compact_threshold": 0.8,
     "tool_output_limit": 16000,
@@ -246,6 +247,7 @@ class JoshuConfig:
     web_fetch_allow_private: bool = False
     read_images: bool = True
     shadow_checkpoints: bool = True
+    telemetry_otlp_endpoint: str = ""
     retry_broken_replies: bool = True
     permission_mode: str = "default"
     context_window: int = 128000

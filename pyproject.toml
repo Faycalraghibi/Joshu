@@ -67,6 +67,12 @@ a2a = [
     "uvicorn>=0.29.0",
 ]
 
+# OpenTelemetry export (OTEL_EXPORTER_OTLP_ENDPOINT)
+otel = [
+    "opentelemetry-sdk>=1.20",
+    "opentelemetry-exporter-otlp>=1.20",
+]
+
 # PDF text in read_file
 pdf = [
     "pypdf>=4.0",
