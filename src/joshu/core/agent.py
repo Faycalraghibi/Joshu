@@ -205,6 +205,8 @@ class Agent(
             or config.get("context_window", 128000)
         )
         self.compact_threshold = compact_threshold or config.get("compact_threshold", 0.8)
+        # Set by /effort for this session; None follows the `effort` setting
+        self.effort: Optional[str] = None
         self.tool_output_limit = tool_output_limit or config.get("tool_output_limit", 16000)
         # Estimated tokens at which old tool results get cleared (0: never): the
         # setting, but never more than half the context window
@@ -534,6 +536,17 @@ class Agent(
             },
         )
 
+    def current_effort(self) -> Optional[str]:
+        """
+        The effort level for the next call: /effort, else the `effort`
+        setting; "think hard" in the request raises it to at least high.
+        """
+        level = self.effort if self.effort is not None else get_config_manager().get("effort")
+        level = str(level or "") or None
+        if self._think_hard and level not in ("high", "xhigh", "max"):
+            level = "high"
+        return level
+
     def _complete(self, max_tokens: int) -> Tuple[AssistantTurn, int]:
         """
         One model turn. When a raised output limit is refused by the provider
@@ -547,10 +560,11 @@ class Agent(
             on_reasoning=self.events.on_reasoning if self.stream else None,
         )
         self._thinking_now = self._think_now()
+        effort = self.current_effort()
         if not self._thinking_now:
             request["thinking"] = False
-        elif self._think_hard:
-            request["effort"] = "high"
+        if effort:
+            request["effort"] = effort
         try:
             return self.client.complete(self.messages, max_tokens=max_tokens, **request), max_tokens
         except LLMError as e:

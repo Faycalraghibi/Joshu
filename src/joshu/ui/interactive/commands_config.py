@@ -316,6 +316,33 @@ class ConfigCommands:
         _console().print(f"Vim keys {state}.", highlight=False)
         return True
 
+    def cmd_effort(self, arg: str = "") -> bool:
+        """/effort [low|medium|high|xhigh|max|auto]: the reasoning effort, saved."""
+        show = self.interactive_mode._show_message
+        levels = ["auto", "low", "medium", "high", "xhigh", "max"]
+        current = self.config_manager.get("effort") or "auto"
+        name = arg.strip().lower()
+        if not name:
+            name = self._pick("Reasoning effort:", [(n, n) for n in levels], current) or ""
+            if not name:
+                show(
+                    f"Effort: {current}. Set it with /effort <level> "
+                    f"({', '.join(levels)}; auto is the provider's default)."
+                )
+                return True
+        if not self.config_manager.set("effort", name):
+            show(f"Unknown effort '{name}'. Levels: {', '.join(levels)}")
+            return True
+        self.config_manager.save_config()
+        agent = self.interactive_mode.agent
+        if agent is not None:
+            agent.effort = self.config_manager.get("effort") or ""
+        show(
+            f"Effort set to {name}. Models without an effort setting ignore it; "
+            "OpenAI-style providers use high for xhigh and max."
+        )
+        return True
+
     def cmd_output_style(self, arg: str = "") -> bool:
         from joshu.core.output_styles import available_styles
 

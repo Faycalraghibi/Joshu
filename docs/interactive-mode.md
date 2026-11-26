@@ -147,6 +147,7 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 | `/config [key [value]]` | Show or set a setting |
 | `/theme [name]` | Choose the color theme (dark, light, colorblind, plain) |
 | `/vim` | Toggle vim keys in the input |
+| `/effort [level]` | Reasoning effort: `low`, `medium`, `high`, `xhigh`, `max`, or `auto` (the provider's default); saved |
 | `/output-style [name]` | How replies are written: `default`, `concise`, `explanatory`, `learning`, or your own |
 | `/statusline [command\|off]` | Show a command's output under the input |
 | `/sandbox [mode]` | Show or set the shell sandbox (`off`, `auto`, `bubblewrap`, `seatbelt`, `docker`) |

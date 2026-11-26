@@ -70,6 +70,9 @@ COMMANDS: List[SlashCommand] = [
     # Model & mode
     SlashCommand("model", "Show or switch the model for this conversation", "Model & mode", "[id]"),
     SlashCommand("models", "List the provider's models", "Model & mode", "[search]"),
+    SlashCommand(
+        "effort", "Show or set the reasoning effort (low ... max)", "Model & mode", "[level]"
+    ),
     SlashCommand("agent", "Agent mode: read, edit and run commands", "Model & mode"),
     SlashCommand("plan", "Plan mode: read-only, proposes a plan", "Model & mode"),
     SlashCommand("ask", "Ask mode: answers without tools", "Model & mode"),

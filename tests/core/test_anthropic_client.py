@@ -101,7 +101,7 @@ def make_client(server: Server, **kwargs) -> AnthropicChatClient:
     return AnthropicChatClient(
         "https://api.anthropic.com",
         "sk-ant-test",
-        "claude-sonnet-5-5",
+        "claude-sonnet-4-5",
         transport=httpx.MockTransport(server),
         **kwargs,
     )
@@ -124,7 +124,7 @@ def test_request_goes_to_the_messages_endpoint_with_anthropic_headers():
     assert request.headers["anthropic-version"] == "2023-06-01"
     assert request.headers["content-type"] == "application/json"
     assert server.payload["stream"] is True
-    assert server.payload["model"] == "claude-sonnet-5-5"
+    assert server.payload["model"] == "claude-sonnet-4-5"
 
 
 def test_base_url_ending_in_v1_still_reaches_the_messages_endpoint():
