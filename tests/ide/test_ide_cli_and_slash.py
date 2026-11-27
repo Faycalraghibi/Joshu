@@ -145,8 +145,8 @@ class TestIdeSlashCommand:
         fake_server.is_running = False
         fake_server.port = 55123
         fake_server.config = MagicMock()
-        fake_server.start = AsyncMock(return_value=55123)
-        fake_server.stop = AsyncMock()
+        fake_server.start_sync = MagicMock(return_value=55123)
+        fake_server.stop_sync = MagicMock()
 
         with patch("joshu.ide.server.get_ide_server", return_value=fake_server):
             res_en = ide_enable()
@@ -157,7 +157,7 @@ class TestIdeSlashCommand:
         with patch("joshu.ide.server.get_ide_server", return_value=fake_server):
             res_dis = ide_disable()
         assert isinstance(res_dis, MessageActionReturn)
-        fake_server.stop.assert_awaited_once()
+        fake_server.stop_sync.assert_called_once()
 
         unknown = handle_ide_command("bogus")
         assert isinstance(unknown, MessageActionReturn)

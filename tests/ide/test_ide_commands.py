@@ -106,11 +106,7 @@ class TestIdeStart:
         mock_server.is_running = False
         mock_server.config.workspace_path = ""
 
-        # Setup async mock
-        async def mock_start():
-            return 8080
-
-        mock_server.start = mock_start
+        mock_server.start_sync.return_value = 8080
         mock_get_server.return_value = mock_server
 
         result = ide_start()

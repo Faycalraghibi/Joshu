@@ -10,7 +10,6 @@ Provides CLI commands for managing IDE integration:
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import subprocess
@@ -159,13 +158,8 @@ def ide_start(
         server.config.host = host
         server.config.port = port
 
-        # Run in background
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            bound_port = loop.run_until_complete(server.start())
-        finally:
-            loop.close()
+        # A thread in this process (start_sync doesn't touch the event loop)
+        bound_port = server.start_sync()
 
         return MessageActionReturn(
             message=f"✓ IDE server started on port {bound_port}\n\nWorkspace: {workspace}",
@@ -203,12 +197,7 @@ def ide_disable() -> CommandActionReturn:
                 message_type="info",
             )
 
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(server.stop())
-        finally:
-            loop.close()
+        server.stop_sync()
 
         return MessageActionReturn(
             message="IDE server stopped.",

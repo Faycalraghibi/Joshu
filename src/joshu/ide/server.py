@@ -13,6 +13,8 @@ import logging
 import os
 import secrets
 import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -68,8 +70,24 @@ class DiffProposal:
     original_content: str
     proposed_content: str
     description: str = ""
-    status: str = "pending"  # pending, accepted, rejected
+    status: str = "pending"  # pending, accepted, rejected, cancelled
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    decided: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    def summary(self) -> Dict[str, Any]:
+        return {
+            "proposal_id": self.proposal_id,
+            "file_path": self.file_path,
+            "description": self.description,
+            "status": self.status,
+        }
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            **self.summary(),
+            "original_content": self.original_content,
+            "proposed_content": self.proposed_content,
+        }
 
 
 class IDEServer:
@@ -90,6 +108,8 @@ class IDEServer:
         self._server = None
         self._port: int = 0
         self._running = False
+        # When the editor extension last talked to the server (time.monotonic)
+        self.extension_seen: float = 0.0
         self._callbacks: Dict[str, List[Callable]] = {
             "context_update": [],
             "diff_accepted": [],
@@ -119,6 +139,44 @@ class IDEServer:
             except Exception as e:
                 logger.error(f"Callback error for {event}: {e}")
 
+    def extension_connected(self, within: float = 60.0) -> bool:
+        """Whether an editor extension has talked to the server recently."""
+        return (
+            self._running
+            and self.extension_seen > 0
+            and time.monotonic() - self.extension_seen < within
+        )
+
+    def propose(
+        self, file_path: str, original: str, proposed: str, description: str = ""
+    ) -> DiffProposal:
+        """Offer a change for review in the editor (see wait)."""
+        proposal = DiffProposal(
+            proposal_id=secrets.token_urlsafe(8),
+            file_path=file_path,
+            original_content=original,
+            proposed_content=proposed,
+            description=description,
+        )
+        # Keep the last decided proposals only
+        for old_id in [p.proposal_id for p in self.proposals.values() if p.status != "pending"][
+            :-20
+        ]:
+            del self.proposals[old_id]
+        self.proposals[proposal.proposal_id] = proposal
+        return proposal
+
+    def wait(self, proposal: DiffProposal, timeout: Optional[float] = None) -> str:
+        """Block until the proposal is accepted or rejected; its status ("pending" on timeout)."""
+        proposal.decided.wait(timeout)
+        return proposal.status
+
+    def cancel(self, proposal: DiffProposal) -> None:
+        """Withdraw a proposal (answered in the terminal instead)."""
+        if proposal.status == "pending":
+            proposal.status = "cancelled"
+            proposal.decided.set()
+
     async def start(self) -> int:
         """
         Start the IDE server.
@@ -126,11 +184,10 @@ class IDEServer:
         Returns:
             The port the server is listening on.
         """
-        # Use built-in HTTP server (no aiohttp dependency)
-        return await self._start_basic_server()
+        return self.start_sync()
 
-    async def _start_basic_server(self) -> int:
-        """Start a basic HTTP server."""
+    def start_sync(self) -> int:
+        """Start the server in a background thread; the port it listens on."""
         import http.server
         import socketserver
         import threading
@@ -160,31 +217,33 @@ class IDEServer:
                 except json.JSONDecodeError:
                     data = {}
 
+                status = 200
                 if self.path == "/context":
+                    server_instance.extension_seen = time.monotonic()
                     server_instance._update_context(data)
-                    response = {"status": "ok"}
+                    response: Dict[str, Any] = {"status": "ok"}
                 elif self.path == "/diff/propose":
-                    proposal = DiffProposal(
-                        proposal_id=secrets.token_urlsafe(8),
-                        file_path=data.get("file_path", ""),
-                        original_content=data.get("original_content", ""),
-                        proposed_content=data.get("proposed_content", ""),
-                        description=data.get("description", ""),
+                    proposal = server_instance.propose(
+                        data.get("file_path", ""),
+                        data.get("original_content", ""),
+                        data.get("proposed_content", ""),
+                        data.get("description", ""),
                     )
-                    server_instance.proposals[proposal.proposal_id] = proposal
                     response = {"proposal_id": proposal.proposal_id}
                 elif self.path.startswith("/diff/") and self.path.endswith("/accept"):
                     proposal_id = self.path.split("/")[2]
-                    server_instance._accept_diff(proposal_id)
-                    response = {"status": "accepted"}
+                    ok = server_instance._accept_diff(proposal_id)
+                    response = {"status": "accepted"} if ok else {"error": "not pending"}
+                    status = 200 if ok else 409
                 elif self.path.startswith("/diff/") and self.path.endswith("/reject"):
                     proposal_id = self.path.split("/")[2]
-                    server_instance._reject_diff(proposal_id)
-                    response = {"status": "rejected"}
+                    ok = server_instance._reject_diff(proposal_id)
+                    response = {"status": "rejected"} if ok else {"error": "not pending"}
+                    status = 200 if ok else 409
                 else:
-                    response = {"error": "not found"}
+                    response, status = {"error": "not found"}, 404
 
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps(response).encode())
@@ -193,27 +252,31 @@ class IDEServer:
                 # The context holds selected code and file paths: only /health is open
                 if self.path != "/health" and not self._authorized():
                     return
+                status = 200
                 if self.path == "/context":
-                    response = server_instance.context.to_dict()
+                    response: Dict[str, Any] = server_instance.context.to_dict()
                 elif self.path == "/health":
                     response = {"status": "healthy", "port": server_instance._port}
                 elif self.path == "/diff/pending":
+                    # The extension polls this: it is connected
+                    server_instance.extension_seen = time.monotonic()
                     response = {
                         "proposals": [
-                            {
-                                "proposal_id": p.proposal_id,
-                                "file_path": p.file_path,
-                                "description": p.description,
-                                "status": p.status,
-                            }
-                            for p in server_instance.proposals.values()
+                            p.summary()
+                            for p in list(server_instance.proposals.values())
                             if p.status == "pending"
                         ]
                     }
+                elif self.path.startswith("/diff/") and self.path.count("/") == 2:
+                    found = server_instance.proposals.get(self.path.split("/")[2])
+                    if found is None:
+                        response, status = {"error": "not found"}, 404
+                    else:
+                        response = found.to_dict()
                 else:
-                    response = {"error": "not found"}
+                    response, status = {"error": "not found"}, 404
 
-                self.send_response(200)
+                self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(json.dumps(response).encode())
@@ -221,7 +284,9 @@ class IDEServer:
             def log_message(self, format, *args):
                 pass  # Suppress logging
 
-        server = socketserver.TCPServer((self.config.host, self.config.port), Handler)
+        # Threads: a request waiting on one connection can't block the others
+        server = socketserver.ThreadingTCPServer((self.config.host, self.config.port), Handler)
+        server.daemon_threads = True
         self._port = server.server_address[1]
         self._running = True
         self._server = server
@@ -255,17 +320,25 @@ class IDEServer:
         self.context.updated_at = datetime.now().isoformat()
         self._emit("context_update", self.context)
 
-    def _accept_diff(self, proposal_id: str) -> None:
-        """Accept a diff proposal."""
-        if proposal_id in self.proposals:
-            self.proposals[proposal_id].status = "accepted"
-            self._emit("diff_accepted", self.proposals[proposal_id])
+    def _accept_diff(self, proposal_id: str) -> bool:
+        """Accept a pending diff proposal; False if there is none."""
+        proposal = self.proposals.get(proposal_id)
+        if proposal is None or proposal.status != "pending":
+            return False
+        proposal.status = "accepted"
+        proposal.decided.set()
+        self._emit("diff_accepted", proposal)
+        return True
 
-    def _reject_diff(self, proposal_id: str) -> None:
-        """Reject a diff proposal."""
-        if proposal_id in self.proposals:
-            self.proposals[proposal_id].status = "rejected"
-            self._emit("diff_rejected", self.proposals[proposal_id])
+    def _reject_diff(self, proposal_id: str) -> bool:
+        """Reject a pending diff proposal; False if there is none."""
+        proposal = self.proposals.get(proposal_id)
+        if proposal is None or proposal.status != "pending":
+            return False
+        proposal.status = "rejected"
+        proposal.decided.set()
+        self._emit("diff_rejected", proposal)
+        return True
 
     def _write_server_info(self) -> None:
         """Write server info to temp file for discovery."""
@@ -292,9 +365,16 @@ class IDEServer:
 
     async def stop(self) -> None:
         """Stop the IDE server."""
+        self.stop_sync()
+
+    def stop_sync(self) -> None:
+        """Stop the IDE server (pending reviews are withdrawn)."""
+        for proposal in list(self.proposals.values()):
+            self.cancel(proposal)
         self._running = False
         if self._server:
             self._server.shutdown()
+            self._server.server_close()
         temp_dir = Path(tempfile.gettempdir())
         info_file = temp_dir / f"joshu-ide-server-{os.getpid()}-{self._port}.json"
         try:
