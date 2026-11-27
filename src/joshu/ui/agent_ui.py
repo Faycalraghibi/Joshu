@@ -59,6 +59,7 @@ TOOL_LABELS = {
     "write_file": "Write",
     "replace": "Update",
     "multi_edit": "Update",
+    "apply_patch": "Patch",
     "notebook_edit": "Edit Notebook",
     "delete_file": "Delete",
     "code_nav": "Navigate",
@@ -507,6 +508,7 @@ class ConsoleAgentUI(AgentEvents):
         renderer = {
             "replace": self._show_edit,
             "multi_edit": self._show_edit,
+            "apply_patch": self._show_edit,
             "write_file": self._show_write,
             "run_shell_command": self._show_shell,
             "write_todos": self._show_todos,
@@ -672,6 +674,9 @@ class ConsoleAgentUI(AgentEvents):
             title, question = "Read file", f"Do you want to let Joshu read {path}?"
         elif tool in ("replace", "multi_edit", "notebook_edit"):
             title, question = "Edit file", f"Do you want to make this edit to {path}?"
+        elif tool == "apply_patch":
+            files = summarize_arguments(tool, request.arguments, 120)
+            title, question = "Apply patch", f"Do you want to apply this patch to {files}?"
         elif tool == "write_file":
             title, question = "Create file", f"Do you want to create {path}?"
         elif tool == "run_shell_command":
@@ -1069,7 +1074,7 @@ def _always_scope(tool: str, label: str, arguments: Dict[str, Any]) -> str:
     if tool == "run_shell_command":
         key = command_key(str(arguments.get("command", "")))
         return f"`{key}` commands" if key else ""
-    if tool in ("replace", "multi_edit", "notebook_edit"):
+    if tool in ("replace", "multi_edit", "notebook_edit", "apply_patch"):
         return f"{label} edits" if tool == "notebook_edit" else "file edits"
     if tool == "write_file":
         return "creating files"
@@ -1314,6 +1319,11 @@ def summarize_arguments(tool_name: str, arguments: Dict[str, Any], limit: int = 
     """One-line summary of a tool call's arguments."""
     if tool_name in _SUMMARY_KEYS and _SUMMARY_KEYS[tool_name] is None:
         return ""
+    if tool_name == "apply_patch":
+        from joshu.core.permissions import edit_paths
+
+        value = ", ".join(_relative(p) for p in edit_paths(tool_name, arguments))
+        return value if len(value) <= limit else value[: limit - 3] + "..."
     key = _SUMMARY_KEYS.get(tool_name)
     if key and key in arguments:
         value = str(arguments[key])

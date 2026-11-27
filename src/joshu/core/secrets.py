@@ -99,6 +99,13 @@ def _matches(value: str, patterns: Iterable[str]) -> bool:
 
 def sensitive_reason(tool_name: str, arguments: Dict[str, Any]) -> Optional[str]:
     """Why this call needs explicit approval because of secrets, or None."""
+    if tool_name == "apply_patch":
+        from joshu.core.permissions import edit_paths
+
+        for path in edit_paths(tool_name, arguments):
+            if is_protected(path):
+                return f"{path} is a protected file that may contain secrets"
+        return None
     if tool_name in FILE_TOOLS:
         path = str(arguments.get("path", ""))
         if is_protected(path):
