@@ -13,7 +13,8 @@ Configured in config.yaml:
 
     shell_sandbox:
       mode: auto          # off | auto | bubblewrap | seatbelt | docker
-      network: false      # allow network access inside the sandbox
+      network: false      # true: full network; a list of domains: only those,
+                          # through a proxy (["github.com", "*.pypi.org"])
       image: python:3.12-slim   # docker only
       auto_allow: true    # sandboxed commands run without asking
                           # (commands flagged unsafe still ask)
@@ -32,6 +33,7 @@ import platform
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
@@ -41,6 +43,11 @@ logger = logging.getLogger(__name__)
 MODES = ("off", "auto", "bubblewrap", "seatbelt", "docker")
 DEFAULT_DOCKER_IMAGE = "python:3.12-slim"
 DOCKER_WORKDIR = "/workspace"
+# Inside the sandbox: where the proxy socket and the bridge are mounted, and
+# the port the bridge listens on
+NET_DIR = "/tmp/.joshu-net"
+NET_BRIDGE = "/tmp/.joshu-net-bridge.py"
+BRIDGE_PORT = 3128
 # Credentials sandboxed commands have no reason to read (shell_sandbox.hide)
 DEFAULT_HIDDEN = [
     "~/.ssh",
@@ -65,6 +72,8 @@ class SandboxSettings:
     image: str = DEFAULT_DOCKER_IMAGE
     auto_allow: bool = True
     hide: List[str] = field(default_factory=lambda: list(DEFAULT_HIDDEN))
+    # Domains reachable through the proxy (network set to a list)
+    allowed_domains: List[str] = field(default_factory=list)
 
     @classmethod
     def from_config(cls, data: Optional[Dict[str, Any]]) -> "SandboxSettings":
@@ -72,9 +81,27 @@ class SandboxSettings:
         mode = str(data.get("mode", "off")).strip().lower()
         if mode not in MODES:
             raise ValueError(f"shell_sandbox.mode must be one of {', '.join(MODES)}, not '{mode}'")
+        network = data.get("network", False)
+        domains: List[str] = []
+        if isinstance(network, str) and network.strip().lower() not in (
+            "true",
+            "false",
+            "yes",
+            "no",
+            "on",
+            "off",
+            "",
+        ):
+            network = [part for part in network.replace(",", " ").split()]
+        if isinstance(network, (list, tuple)):
+            domains = [str(d).strip() for d in network if str(d).strip()]
+            network = False
+        elif isinstance(network, str):
+            network = network.strip().lower() in ("true", "yes", "on")
         return cls(
             mode=mode,
-            network=bool(data.get("network", False)),
+            network=bool(network),
+            allowed_domains=domains,
             image=str(data.get("image") or DEFAULT_DOCKER_IMAGE),
             auto_allow=bool(data.get("auto_allow", True)),
             hide=[str(p) for p in data.get("hide", DEFAULT_HIDDEN) or []],
@@ -87,11 +114,48 @@ class Sandbox:
     name = "none"
 
     def __init__(
-        self, workspace: Path, network: bool = False, hide: Optional[List[str]] = None
+        self,
+        workspace: Path,
+        network: bool = False,
+        hide: Optional[List[str]] = None,
+        allowed_domains: Optional[List[str]] = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.network = network
         self.hide = list(DEFAULT_HIDDEN if hide is None else hide)
+        self.allowed_domains = [] if network else list(allowed_domains or [])
+        self._proxy: Any = None
+
+    def proxy(self) -> Any:
+        """The domain proxy (started on first use), or None without an allowlist."""
+        if not self.allowed_domains:
+            return None
+        if self._proxy is None:
+            from joshu.core.net_proxy import DomainProxy
+
+            self._proxy = DomainProxy(self.allowed_domains).start()
+        return self._proxy
+
+    def _network_text(self) -> str:
+        if self.network:
+            return "network access allowed"
+        if self.allowed_domains:
+            return "network only to " + ", ".join(self.allowed_domains) + " (through a proxy)"
+        return "no network access"
+
+    @staticmethod
+    def proxy_exports(url: str) -> str:
+        """Shell exports pointing HTTP clients at the proxy."""
+        names = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY")
+        exports = " ".join(f"{name}={url}" for name in names)
+        return f"export {exports} NO_PROXY= no_proxy=; "
+
+    def _bridge_prefix(self, python: str) -> str:
+        """Start the in-sandbox bridge to the proxy socket, then set the proxy variables."""
+        return (
+            f"{shlex.quote(python)} -I {NET_BRIDGE} {BRIDGE_PORT} unix:{NET_DIR}/proxy.sock && "
+            + self.proxy_exports(f"http://127.0.0.1:{BRIDGE_PORT}")
+        )
 
     def hidden_paths(self) -> List[Path]:
         """Existing paths to hide, never one that holds the workspace."""
@@ -119,7 +183,7 @@ class Sandbox:
 
     def describe(self) -> str:
         """One line for the system prompt."""
-        net = "network access allowed" if self.network else "no network access"
+        net = self._network_text()
         hidden = " credential files (~/.ssh, ...) can't be read;" if self.hide else ""
         return (
             f"Shell commands run in a {self.name} sandbox: they can write only inside the "
@@ -159,6 +223,15 @@ class BubblewrapSandbox(Sandbox):
         ]  # fmt: skip
         if not self.network:
             args.append("--unshare-net")
+        proxy = self.proxy()
+        if proxy is not None and proxy.unix_path:
+            # No network but loopback: a bridge forwards a local port to the
+            # proxy's socket (bwrap mounts after the /tmp tmpfs)
+            args += [
+                "--bind", os.path.dirname(proxy.unix_path), NET_DIR,
+                "--ro-bind", _bridge_script(), NET_BRIDGE,
+            ]  # fmt: skip
+            command = self._bridge_prefix(sys.executable) + command
         return args + ["--", "/bin/sh", "-c", command]
 
 
@@ -189,22 +262,41 @@ class SeatbeltSandbox(Sandbox):
         ]
         if not self.network:
             rules.append("(deny network*)")
+            proxy = self.proxy()
+            if proxy is not None:
+                rules.append(f'(allow network-outbound (remote ip "localhost:{proxy.port}"))')
         for path in self.hidden_paths():
             kind = "subpath" if path.is_dir() else "literal"
             rules.append(f"(deny file-read* ({kind} {seatbelt_string(str(path))}))")
         return "\n".join(rules)
 
     def argv(self, command: str, cwd: Optional[Path] = None) -> List[str]:
-        inner = f"cd {shlex.quote(str(self._cwd(cwd)))} && {command}"
-        return ["sandbox-exec", "-p", self.profile(), "/bin/sh", "-c", inner]
+        profile = self.profile()  # starts the proxy when there is an allowlist
+        proxy = self.proxy()
+        exports = self.proxy_exports(f"http://127.0.0.1:{proxy.port}") if proxy else ""
+        inner = f"cd {shlex.quote(str(self._cwd(cwd)))} && {exports}{command}"
+        return ["sandbox-exec", "-p", profile, "/bin/sh", "-c", inner]
 
 
 class DockerSandbox(Sandbox):
     name = "docker"
 
-    def __init__(self, workspace: Path, network: bool = False, image: str = "") -> None:
-        super().__init__(workspace, network)
+    def __init__(
+        self,
+        workspace: Path,
+        network: bool = False,
+        image: str = "",
+        allowed_domains: Optional[List[str]] = None,
+    ) -> None:
+        super().__init__(workspace, network, allowed_domains=allowed_domains)
         self.image = image or DEFAULT_DOCKER_IMAGE
+        # The bridge needs a Unix socket mounted from the host (Linux)
+        if self.allowed_domains and (os.name == "nt" or platform.system() != "Linux"):
+            logger.warning(
+                "shell_sandbox.network domains need the Docker sandbox on Linux; "
+                "commands get no network"
+            )
+            self.allowed_domains = []
 
     def argv(self, command: str, cwd: Optional[Path] = None) -> List[str]:
         relative = self._cwd(cwd).relative_to(self.workspace)
@@ -216,15 +308,27 @@ class DockerSandbox(Sandbox):
             args += ["--user", f"{os.getuid()}:{os.getgid()}"]
         if not self.network:
             args += ["--network", "none"]
+        proxy = self.proxy()
+        if proxy is not None and proxy.unix_path:
+            args += [
+                "-v", f"{os.path.dirname(proxy.unix_path)}:{NET_DIR}",
+                "-v", f"{_bridge_script()}:{NET_BRIDGE}:ro",
+            ]  # fmt: skip
+            command = self._bridge_prefix("python3") + command
         return args + [self.image, "sh", "-c", command]
 
     def describe(self) -> str:
-        net = "network access allowed" if self.network else "no network access"
+        net = self._network_text()
         return (
             f"Shell commands run in a Linux Docker container ({self.image}) with the working "
             f"directory mounted at {DOCKER_WORKDIR}: use POSIX shell syntax and relative paths; "
             f"only files under {DOCKER_WORKDIR} persist; {net}."
         )
+
+
+def _bridge_script() -> str:
+    """Path of joshu/core/net_bridge.py, mounted into the sandbox."""
+    return str(Path(__file__).with_name("net_bridge.py").resolve())
 
 
 def join_command(argv: List[str]) -> str:
@@ -247,9 +351,15 @@ def resolve_sandbox(
         return None, None
 
     candidates = {
-        "bubblewrap": lambda: BubblewrapSandbox(workspace, settings.network, settings.hide),
-        "seatbelt": lambda: SeatbeltSandbox(workspace, settings.network, settings.hide),
-        "docker": lambda: DockerSandbox(workspace, settings.network, settings.image),
+        "bubblewrap": lambda: BubblewrapSandbox(
+            workspace, settings.network, settings.hide, settings.allowed_domains
+        ),
+        "seatbelt": lambda: SeatbeltSandbox(
+            workspace, settings.network, settings.hide, settings.allowed_domains
+        ),
+        "docker": lambda: DockerSandbox(
+            workspace, settings.network, settings.image, settings.allowed_domains
+        ),
     }
     order = list(candidates) if settings.mode == "auto" else [settings.mode]
     for name in order:
