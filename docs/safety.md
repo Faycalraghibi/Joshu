@@ -162,6 +162,25 @@ Keys elsewhere that show up in tool output are still masked before the model
 sees them, and without network nothing can leave the machine. Docker mounts
 only the working directory.
 
+### Allowing some domains
+
+`network` can also be a list of domains: commands still have no network of
+their own, and reach only those domains through a proxy that Joshu runs
+(`HTTP_PROXY` / `HTTPS_PROXY` are set for them; everything else gets
+`403`). `example.com` allows that host, `*.example.com` its subdomains.
+
+```yaml
+shell_sandbox:
+  mode: auto
+  network: [github.com, "*.github.com", pypi.org, files.pythonhosted.org]
+```
+
+With seatbelt the sandbox may only connect to the proxy's port; with
+bubblewrap (and Docker on Linux, where the image needs `python3`) a small
+bridge inside the sandbox forwards a local port to the proxy's socket. Docker
+on Windows and macOS can't be given the proxy: commands get no network.
+Programs that ignore the proxy variables can't reach anything.
+
 ## Keys in the environment
 
 - Keys Joshu loads itself (the project's `.env`, keys saved with `/login`) are
