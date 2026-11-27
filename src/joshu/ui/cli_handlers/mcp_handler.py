@@ -234,6 +234,11 @@ def _show_server_details(name: str, server, registry) -> None:
             console.print(f"  Args: {' '.join(server.args)}")
     if server.url:
         console.print(f"  URL: {server.url}")
+        from joshu.mcp.oauth import auth_status
+
+        status = auth_status(name)
+        if status:
+            console.print(f"  OAuth: {status}")
 
     if server.include_tools:
         console.print(f"  Include tools: {', '.join(server.include_tools)}")
@@ -253,6 +258,70 @@ def _show_server_details(name: str, server, registry) -> None:
                     console.print(f"    ... and {len(tools) - 5} more")
             except Exception as e:
                 console.print(f"  [red]Error listing tools: {e}[/red]")
+
+
+def _auth_challenge(url: str) -> str:
+    """The WWW-Authenticate header the server answers an unauthenticated initialize with."""
+    import httpx
+
+    try:
+        response = httpx.post(
+            url,
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+            headers={"Accept": "application/json, text/event-stream"},
+            timeout=15,
+        )
+    except httpx.HTTPError:
+        return ""
+    return response.headers.get("www-authenticate", "") if response.status_code == 401 else ""
+
+
+def mcp_login(name: str, open_browser: bool = True) -> None:
+    """OAuth login for a remote server (joshu.mcp.oauth)."""
+    from joshu.mcp import oauth
+    from joshu.mcp.registry import get_mcp_registry
+
+    load_mcp_servers_from_config()
+    server = get_mcp_registry().get_server(name)
+    if server is None:
+        console.print(f"[red]No MCP server named '{name}'.[/red]")
+        raise typer.Exit(1)
+    if not server.url:
+        console.print(
+            f"[red]{name} is a local (stdio) server: there is nothing to log in to.[/red]"
+        )
+        raise typer.Exit(1)
+
+    def show(url: str) -> None:
+        if open_browser:
+            console.print("Opening the browser to log in. If it doesn't open, visit:")
+        else:
+            console.print("Open this URL to log in:")
+        console.print(url, soft_wrap=True, highlight=False)
+
+    try:
+        oauth.login(
+            name,
+            server.url,
+            _auth_challenge(server.url),
+            client_id=server.oauth.get("client_id", ""),
+            scopes=server.oauth.get("scopes", ""),
+            open_browser=(lambda url: None) if not open_browser else oauth.webbrowser.open,
+            on_url=show,
+        )
+    except oauth.OAuthError as e:
+        console.print(f"[red]Login failed: {e}[/red]")
+        raise typer.Exit(1)
+    console.print(f"[green]Logged in to {name}.[/green] Tokens saved in {oauth.auth_path(name)}")
+
+
+def mcp_logout(name: str) -> None:
+    from joshu.mcp import oauth
+
+    if oauth.logout(name):
+        console.print(f"Removed the saved login for {name}.")
+    else:
+        console.print(f"No saved login for {name}.")
 
 
 def mcp_connect(name: Optional[str] = None) -> None:

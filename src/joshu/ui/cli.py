@@ -39,6 +39,8 @@ _LAZY_HANDLERS: Dict[str, tuple[str, str]] = {
     "mcp_connect": ("joshu.ui.cli_handlers.mcp_handler", "mcp_connect"),
     "mcp_disconnect": ("joshu.ui.cli_handlers.mcp_handler", "mcp_disconnect"),
     "mcp_discover": ("joshu.ui.cli_handlers.mcp_handler", "mcp_discover"),
+    "mcp_login": ("joshu.ui.cli_handlers.mcp_handler", "mcp_login"),
+    "mcp_logout": ("joshu.ui.cli_handlers.mcp_handler", "mcp_logout"),
     "mcp_list": ("joshu.ui.cli_handlers.mcp_handler", "mcp_list"),
     "mcp_remove": ("joshu.ui.cli_handlers.mcp_handler", "mcp_remove"),
     "mcp_status": ("joshu.ui.cli_handlers.mcp_handler", "mcp_status"),
@@ -1218,6 +1220,23 @@ def mcp_disconnect_cmd(
 def mcp_discover_cmd() -> None:
     """Discover and list tools from all connected MCP servers."""
     _get_handler("mcp_discover")()
+
+
+@mcp_app.command("login")
+def mcp_login_cmd(
+    name: str = typer.Argument(..., help="Server name"),
+    no_browser: bool = typer.Option(
+        False, "--no-browser", help="Print the login URL instead of opening a browser"
+    ),
+) -> None:
+    """Log in to a remote MCP server with OAuth (opens the browser)."""
+    _get_handler("mcp_login")(name, not no_browser)
+
+
+@mcp_app.command("logout")
+def mcp_logout_cmd(name: str = typer.Argument(..., help="Server name")) -> None:
+    """Forget the OAuth tokens saved for a server."""
+    _get_handler("mcp_logout")(name)
 
 
 def _print_ide_result(result: Any) -> None:

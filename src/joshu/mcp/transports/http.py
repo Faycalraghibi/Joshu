@@ -12,7 +12,10 @@ replies arrive on the stream. When the server doesn't answer that way it
 falls back to streamable HTTP.
 
 Both send the configured `headers` (${VAR} expanded) plus whatever JSON
-object the `headers_helper` command prints.
+object the `headers_helper` command prints, and the OAuth token saved by
+`joshu mcp login` unless an Authorization header is configured (see
+joshu.mcp.oauth). A 401 refreshes the token once; without one, the error
+says to log in.
 """
 
 from __future__ import annotations
@@ -106,10 +109,21 @@ class HTTPTransport(MCPTransport):
         self._protocol_version: Optional[str] = None
         self._http_transport = http_transport
         self._ids = itertools.count(1)
+        # The WWW-Authenticate header of the last 401 (for `joshu mcp login`)
+        self.auth_challenge = ""
+
+    def _uses_oauth(self, headers: Dict[str, str]) -> bool:
+        return not any(k.lower() == "authorization" for k in headers)
 
     def _new_client(self, accept: str) -> httpx.AsyncClient:
+        from joshu.mcp import oauth
+
         headers = {"Content-Type": "application/json", "Accept": accept}
         headers.update(resolve_headers(self.config))
+        if self._uses_oauth(headers) and self.config.url:
+            token = oauth.access_token(self.server_name, self.config.url)
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
         return httpx.AsyncClient(
             timeout=httpx.Timeout(self.config.timeout),
             headers=headers,
@@ -313,6 +327,8 @@ class HTTPTransport(MCPTransport):
                 json=request,
                 headers=self._session_headers(),
             )
+            if response.status_code == 401:
+                response = await self._after_unauthorized(response, request)
             response.raise_for_status()
             session = response.headers.get("mcp-session-id")
             if session and method == "initialize":
@@ -340,6 +356,29 @@ class HTTPTransport(MCPTransport):
             raise MCPTimeoutError(method, self.config.timeout, self.server_name)
         except httpx.HTTPError as e:
             raise MCPTransportError(self.server_name, str(e), "http")
+
+    async def _after_unauthorized(
+        self, response: httpx.Response, request: Dict[str, Any]
+    ) -> httpx.Response:
+        """A 401: retry once with a refreshed token, else say how to log in."""
+        from joshu.mcp import oauth
+
+        assert self._client is not None and self.config.url
+        self.auth_challenge = response.headers.get("www-authenticate", "")
+        if self._uses_oauth(resolve_headers(self.config)):
+            token = await asyncio.to_thread(oauth.refresh, self.server_name)
+            if token:
+                self._client.headers["Authorization"] = f"Bearer {token}"
+                retried = await self._client.post(
+                    self.config.url, json=request, headers=self._session_headers()
+                )
+                if retried.status_code != 401:
+                    return retried
+        raise MCPConnectionError(
+            self.server_name,
+            f"the server needs a login: run `joshu mcp login {self.server_name}` "
+            "(or configure an Authorization header)",
+        )
 
     async def _handle_sse_response(self, response: httpx.Response) -> Dict[str, Any]:
         """
