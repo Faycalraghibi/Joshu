@@ -108,6 +108,8 @@ DEFAULT_CONFIG = {
     "read_images": True,
     "shadow_checkpoints": True,
     "telemetry_otlp_endpoint": "",
+    # apply_patch up front: auto (GPT / Codex models), patch (always), replace (on demand)
+    "edit_format": "auto",
     "context_window": 128000,
     "compact_threshold": 0.8,
     "tool_output_limit": 16000,
@@ -248,6 +250,7 @@ class JoshuConfig:
     read_images: bool = True
     shadow_checkpoints: bool = True
     telemetry_otlp_endpoint: str = ""
+    edit_format: str = "auto"
     retry_broken_replies: bool = True
     permission_mode: str = "default"
     context_window: int = 128000

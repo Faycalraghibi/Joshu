@@ -157,6 +157,7 @@ to your user config.
 | `write_file` | Create or overwrite a file | yes |
 | `delete_file` | Delete one file in the workspace (not a folder); undone by `/rewind` | yes |
 | `multi_edit` | Several exact-text edits to one file, all or nothing (loaded on demand) | yes |
+| `apply_patch` | Edit, add, delete and move several files with one patch in the Codex format, all or nothing (offered up front to GPT and Codex models, loaded on demand for others; `edit_format: patch` or `replace` overrides) | yes |
 | `notebook_edit` | Replace, insert or delete a Jupyter notebook cell (loaded on demand) | yes |
 | `code_nav` | Definition, references or hover from the language server (loaded on demand) | no |
 | `run_shell_command` | Run a command (fresh shell each call; `background: true` for long-running ones) | yes |

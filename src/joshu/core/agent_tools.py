@@ -70,6 +70,7 @@ class AgentToolsMixin:
             tuple(sorted(self.skills)),
             available,
             tuple(str(r) for r in self.permissions.rules.deny),
+            getattr(self.client, "model", ""),
         )
         if self._tools_cache is not None and self._tools_cache_key == key:
             return self._tools_cache
@@ -88,7 +89,17 @@ class AgentToolsMixin:
             return []
         specs = specs if specs is not None else self._all_tool_specs()
         mcp = [spec for spec in specs if server_of(spec)]
-        deferred = [spec for spec in specs if spec.name in DEFERRED_BUILTINS]
+        from joshu.core.config import get_config_manager
+        from joshu.core.deferred_tools import patch_preferred
+
+        offered = set()
+        if patch_preferred(
+            getattr(self.client, "model", ""), get_config_manager().get("edit_format", "auto")
+        ):
+            offered.add("apply_patch")
+        deferred = [
+            spec for spec in specs if spec.name in DEFERRED_BUILTINS and spec.name not in offered
+        ]
         if should_defer(self._defer_mode, mcp):
             deferred += mcp
         return [spec for spec in deferred if spec.name not in self._loaded_tools]

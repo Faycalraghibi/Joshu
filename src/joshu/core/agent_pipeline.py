@@ -409,7 +409,7 @@ class AgentPipelineMixin:
             return output
 
         if call.name in EDIT_TOOLS:
-            self._snapshot_target(arguments)
+            self._snapshot_target(call.name, arguments)
         if call.name == "run_shell_command" and "install_skill" in self._local_tools:
             from joshu.core.skill_install import skills_add_part
 
@@ -464,7 +464,10 @@ class AgentPipelineMixin:
                 self._untested_edits = False
         checkable = call.name in EDIT_TOOLS and call.name != "delete_file"
         if success and checkable and self.diagnostics_enabled:
-            output += self._diagnose(arguments)
+            from joshu.core.permissions import edit_paths
+
+            for path in edit_paths(call.name, arguments):
+                output += self._diagnose({"path": path})
         from joshu.core.secrets import mask_secrets, masking_enabled
 
         if masking_enabled():
@@ -492,6 +495,8 @@ class AgentPipelineMixin:
         try:
             path = resolve_path(str(arguments.get("path", "")))
         except ValueError:
+            return ""
+        if not path.is_file():  # deleted or moved away by apply_patch
             return ""
         problems = check_file(path, self._diagnostic_commands)
         if not problems:
@@ -526,14 +531,16 @@ class AgentPipelineMixin:
             lines.append(f"... and {len(found) - MAX_LSP_ERRORS} more")
         return "\n".join(lines)
 
-    def _snapshot_target(self, arguments: Dict[str, Any]) -> None:
-        """Record the file an edit tool is about to change, for undo."""
+    def _snapshot_target(self, tool_name: str, arguments: Dict[str, Any]) -> None:
+        """Record the files an edit tool is about to change, for undo."""
+        from joshu.core.permissions import edit_paths
         from joshu.tools.filesystem_tools import resolve_path
 
-        try:
-            self.checkpoints.snapshot(resolve_path(str(arguments.get("path", ""))))
-        except ValueError:
-            pass  # outside the workspace: the tool itself will refuse
+        for path in edit_paths(tool_name, arguments):
+            try:
+                self.checkpoints.snapshot(resolve_path(path))
+            except ValueError:
+                pass  # outside the workspace: the tool itself will refuse
 
     def _display_path(self, path: Path) -> Path:
         try:

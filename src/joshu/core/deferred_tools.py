@@ -29,10 +29,28 @@ DEFERRED_BUILTINS = {
     "bash_output",
     "kill_bash",
     "multi_edit",
+    "apply_patch",
     "notebook_edit",
     "code_nav",
     "install_skill",
 }
+
+
+def patch_preferred(model: Optional[str], edit_format: Any = "auto") -> bool:
+    """
+    Whether apply_patch is offered up front (not loaded on demand): the
+    edit_format setting, where "auto" means for OpenAI GPT and Codex models,
+    which are trained on that patch format.
+    """
+    import re
+
+    value = str(edit_format or "auto").strip().lower()
+    if value == "patch":
+        return True
+    if value != "auto":
+        return False
+    name = (model or "").lower().rsplit("/", 1)[-1]
+    return bool(re.match(r"(gpt-|codex|o[134](-|$))", name)) or "codex" in name
 
 
 def server_of(spec: ToolSpec) -> Optional[str]:

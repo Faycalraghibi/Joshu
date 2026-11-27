@@ -36,7 +36,25 @@ READ_ONLY_TOOLS: Set[str] = {
     "ask_user",
 }
 
-EDIT_TOOLS: Set[str] = {"replace", "write_file", "multi_edit", "notebook_edit", "delete_file"}
+EDIT_TOOLS: Set[str] = {
+    "replace",
+    "write_file",
+    "multi_edit",
+    "notebook_edit",
+    "delete_file",
+    "apply_patch",
+}
+PATCH_TOOL = "apply_patch"
+
+
+def edit_paths(tool_name: str, arguments: Dict[str, Any]) -> List[str]:
+    """The paths an edit tool call changes (apply_patch: every file in its patch)."""
+    if tool_name == PATCH_TOOL:
+        from joshu.tools.apply_patch import patch_paths
+
+        return patch_paths(str(arguments.get("patch", "")))
+    return [str(arguments.get("path", ""))]
+
 
 SHELL_TOOL = "run_shell_command"
 
@@ -114,6 +132,7 @@ _RULE_SUBJECT = {
     "replace": "path",
     "delete_file": "path",
     "list_directory": "path",
+    PATCH_TOOL: "path",  # matched against each file of the patch
     "web_fetch": "url",
 }
 _RULE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:\((.*)\))?\s*$")
@@ -141,7 +160,14 @@ class PermissionRule:
             return True
         key = _RULE_SUBJECT.get(tool_name)
         subject = str(arguments.get(key, "")) if key else json.dumps(arguments, sort_keys=True)
-        if tool_name in ("read_file", "write_file", "replace", "delete_file", "list_directory"):
+        if tool_name in (
+            "read_file",
+            "write_file",
+            "replace",
+            "delete_file",
+            "list_directory",
+            PATCH_TOOL,
+        ):
             subject = subject.replace("\\", "/")
         if tool_name == "web_fetch" and "://" in self.pattern:
             return _url_matches(subject, self.pattern)
@@ -195,11 +221,17 @@ class PermissionRules:
         return rules
 
     def denies(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        """The first deny rule matching the call, or any part of a chained shell command."""
+        """
+        The first deny rule matching the call, or any part of a chained shell
+        command. A patch is denied when any of its files is, by an apply_patch
+        or a write_file rule.
+        """
+        names = [tool_name, "write_file"] if tool_name == PATCH_TOOL else [tool_name]
         for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
-            rule = next((r for r in self.deny if r.matches(tool_name, args)), None)
-            if rule is not None:
-                return rule
+            for name in names:
+                rule = next((r for r in self.deny if r.matches(name, args)), None)
+                if rule is not None:
+                    return rule
         return None
 
     def asks(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
@@ -217,7 +249,7 @@ class PermissionRules:
         run_shell_command(npm test*) can't approve what is chained after it.
         """
         parts = _command_part_arguments(tool_name, arguments)
-        if len(parts) <= 1:
+        if len(parts) <= 1 and tool_name != PATCH_TOOL:
             return next((r for r in self.allow if r.matches(tool_name, arguments)), None)
         found = None
         for args in parts:
@@ -229,7 +261,12 @@ class PermissionRules:
 
 
 def _command_part_arguments(tool_name: str, arguments: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """For a shell call, the arguments of each part of its command run separately."""
+    """
+    For a shell call, the arguments of each part of its command run
+    separately; for apply_patch, {"path": ...} for each file of the patch.
+    """
+    if tool_name == PATCH_TOOL:
+        return [{"path": path} for path in edit_paths(tool_name, arguments)]
     if tool_name != SHELL_TOOL:
         return []
     from joshu.core.safety import command_parts
@@ -411,7 +448,9 @@ class PermissionManager:
             )
 
         # Git runs hooks and config commands from .git: writing there is running code
-        if tool_name in EDIT_TOOLS and _inside_git_dir(str(arguments.get("path", ""))):
+        if tool_name in EDIT_TOOLS and any(
+            _inside_git_dir(path) for path in edit_paths(tool_name, arguments)
+        ):
             warning = "the edit is inside .git, where hooks and config can make git run commands"
 
         # Unsafe shell commands always need an explicit yes, whatever the mode
@@ -696,6 +735,10 @@ def build_preview(tool_name: str, arguments: Dict[str, Any]) -> str:
             return _write_preview(arguments)
         if tool_name == "delete_file":
             return f"Delete {arguments.get('path', '')}"
+        if tool_name == PATCH_TOOL:
+            from joshu.tools.apply_patch import preview_patch
+
+            return preview_patch(str(arguments.get("patch", "")))
         if tool_name == SHELL_TOOL:
             preview = f"$ {arguments.get('command', '')}"
             if arguments.get("working_directory"):
