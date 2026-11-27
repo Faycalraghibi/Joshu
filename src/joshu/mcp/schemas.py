@@ -46,6 +46,7 @@ class MCPServerConfig:
         timeout: Connection timeout in seconds
         headers: HTTP headers for HTTP/SSE servers (${VAR} is expanded)
         headers_helper: Command printing a JSON object of more headers
+        oauth: OAuth settings for `joshu mcp login` (client_id, scopes)
     """
 
     name: str
@@ -60,6 +61,7 @@ class MCPServerConfig:
     timeout: int = 30
     headers: Dict[str, str] = field(default_factory=dict)
     headers_helper: Optional[str] = None
+    oauth: Dict[str, str] = field(default_factory=dict)
 
     def validate(self) -> bool:
         """Validate the server configuration."""
@@ -84,6 +86,7 @@ class MCPServerConfig:
         except ValueError:
             transport = TransportType.STDIO
         headers = data.get("headers") or {}
+        oauth_settings = data.get("oauth") or {}
 
         return cls(
             name=name,
@@ -100,6 +103,9 @@ class MCPServerConfig:
             if isinstance(headers, dict)
             else {},
             headers_helper=data.get("headers_helper") or data.get("headersHelper"),
+            oauth={str(k): str(v) for k, v in oauth_settings.items()}
+            if isinstance(oauth_settings, dict)
+            else {},
         )
 
     def to_dict(self) -> Dict[str, Any]:
@@ -126,6 +132,8 @@ class MCPServerConfig:
             result["headers"] = self.headers
         if self.headers_helper:
             result["headers_helper"] = self.headers_helper
+        if self.oauth:
+            result["oauth"] = self.oauth
 
         return result
 

@@ -738,6 +738,9 @@ class ConfigCommands:
         table.add_column(no_wrap=True)
         table.add_column(justify="right")
         table.add_column(style="dim")
+        from joshu.mcp.oauth import auth_status
+
+        remote_down = False
         for name, info in sorted(status.items()):
             if not info.get("enabled", True):
                 state = Text("○ disabled", style="dim")
@@ -745,10 +748,22 @@ class ConfigCommands:
                 state = Text("● connected", style=style(theme.success))
             else:
                 state = Text("○ not connected", style=style(theme.warning))
-            target = info.get("url") or info.get("command") or ""
-            table.add_row(name, state, f"{counts.get(name, 0)} tools", str(target))
+                remote_down = remote_down or bool(info.get("url"))
+            target = str(info.get("url") or info.get("command") or "")
+            login = auth_status(name) if info.get("url") else ""
+            if login:
+                target += f"  (OAuth: {login})"
+            table.add_row(name, state, f"{counts.get(name, 0)} tools", target)
         console.print(Text("MCP servers", style="bold"))
         console.print(table)
+        if remote_down:
+            console.print(
+                Text(
+                    "A remote server that needs a login: run `joshu mcp login <name>`, "
+                    "then start Joshu again.",
+                    style="dim",
+                )
+            )
 
         from joshu.mcp.extras import list_prompts, list_resources
 

@@ -97,6 +97,7 @@ Joshu also supports the standard `mcp.json` format used by Claude Desktop. Creat
 | `url` | string | URL for HTTP transport |
 | `headers` | dict | HTTP headers sent to the server; `${VAR}` is replaced by the environment variable |
 | `headers_helper` | string | Command that prints a JSON object of more headers (run at connect, 15 s limit) |
+| `oauth` | dict | For `joshu mcp login`: `client_id` (when the server doesn't offer client registration) and `scopes` |
 | `enabled` | boolean | Enable/disable server |
 | `timeout` | integer | Connection timeout (seconds) |
 | `include_tools` | list | Whitelist of tool names |
@@ -113,6 +114,25 @@ Joshu also supports the standard `mcp.json` format used by Claude Desktop. Creat
 | `joshu mcp connect [name]` | Connect to server(s) |
 | `joshu mcp disconnect [name]` | Disconnect from server(s) |
 | `joshu mcp discover` | Discover available tools |
+| `joshu mcp login <name> [--no-browser]` | Log in to a remote server with OAuth |
+| `joshu mcp logout <name>` | Forget the saved login |
+
+## OAuth login
+
+Remote servers that need a login answer 401. `joshu mcp login <name>` follows
+the MCP authorization spec: it finds the server's authorization server
+(protected resource metadata, then the authorization server's metadata),
+registers Joshu as a client when the server allows it (otherwise set
+`oauth.client_id`), and opens the browser on the login page. The browser comes
+back to a local port on 127.0.0.1, and the code is exchanged with PKCE (S256)
+and the `resource` parameter. `--no-browser` prints the URL instead (open it
+on the same machine: the redirect goes to 127.0.0.1).
+
+Tokens are saved in `~/.joshu/mcp-auth/<name>.json` (readable only by you
+where the system allows it), sent as `Authorization: Bearer`, refreshed when
+they expire, and only for the URL they were issued for. A configured
+`Authorization` header wins over them. `/mcp` and `joshu mcp status` show
+whether you are logged in; `joshu mcp logout <name>` removes the tokens.
 
 ## Transport Types
 
