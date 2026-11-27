@@ -14,7 +14,7 @@ import time
 import uuid
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from joshu.core.agent_conversation import (  # noqa: F401
     AFTER_FAILURE_NOTE,
@@ -225,6 +225,9 @@ class Agent(
         # Request number -> snapshot id in the hidden git repository
         # (joshu.core.shadow_checkpoints), saved with the session
         self.shadow_snapshots: Dict[int, str] = {}
+        # Called at the start of each request; their non-empty answers are
+        # added as notes (the editor's selection, see joshu.ide.review)
+        self.context_providers: List[Callable[[], Optional[str]]] = []
         self._shadow: Any = None
         self._shadow_off = False
         self.workspace = Path(workspace).resolve() if workspace else None
@@ -386,6 +389,14 @@ class Agent(
         notes = list(self._pending_notes)
         self._pending_notes = []
         notes += self._finished_background_tasks() + self._team_messages()
+        for provider in self.context_providers:
+            try:
+                extra = provider()
+            except Exception as e:  # a context source must never stop a request
+                logger.debug(f"Context provider failed: {e}")
+                extra = None
+            if extra:
+                notes.append(extra)
         if contexts:
             notes.append("[Context from hooks]\n" + "\n\n".join(contexts))
         if notes:

@@ -110,6 +110,8 @@ DEFAULT_CONFIG = {
     "telemetry_otlp_endpoint": "",
     # apply_patch up front: auto (GPT / Codex models), patch (always), replace (on demand)
     "edit_format": "auto",
+    # IDE server for the VS Code companion: auto (in VS Code's terminal), true, false
+    "ide_integration": "auto",
     "context_window": 128000,
     "compact_threshold": 0.8,
     "tool_output_limit": 16000,
@@ -251,6 +253,7 @@ class JoshuConfig:
     shadow_checkpoints: bool = True
     telemetry_otlp_endpoint: str = ""
     edit_format: str = "auto"
+    ide_integration: Any = "auto"
     retry_broken_replies: bool = True
     permission_mode: str = "default"
     context_window: int = 128000

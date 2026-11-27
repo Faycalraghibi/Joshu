@@ -6,9 +6,29 @@ Joshu integrates with IDEs like VS Code via a local HTTP IDE server (`joshu.ide`
 
 | Feature | Description |
 |---------|-------------|
-| **Editor Context** | Access open files, cursor position, selected text |
-| **Native Diffing** | HTTP diff proposal API (`/diff/propose`, `/diff/pending`) for IDE viewers |
+| **Editor Context** | The active file, cursor line and selection are added to your next request when they change |
+| **Diff review** | Edits that need approval open as a VS Code diff with Accept / Reject |
 | **CLI Launch** | Start Joshu sessions from the IDE |
+
+## How it works
+
+Run `joshu` in VS Code's integrated terminal with the companion extension
+installed. The session starts its IDE server by itself (the
+`ide_integration` setting: `auto` does this only inside VS Code's terminal,
+`true` always, `false` never; `/ide enable` starts it by hand). The extension
+finds the session started in its workspace and connects.
+
+- **Context**: when you ask something, the file you have open, the cursor
+  line and the selected text (up to 8,000 characters) go with the request,
+  only when they changed since the last one.
+- **Diff review**: an edit that would ask for approval (`replace`,
+  `write_file`, `multi_edit`, `apply_patch`) opens as a diff, original
+  against proposed, one per file. Accept or Reject from the notification or
+  with the `Joshu: Accept Diff` / `Joshu: Reject Diff` commands; rejecting
+  any file rejects the edit and tells the model. Edits flagged by a safety
+  check (inside `.git`, protected files) and shell commands are still asked
+  in the terminal. With no answer in 10 minutes the diff is withdrawn and
+  the terminal asks.
 
 ## CLI & Interactive Commands
 

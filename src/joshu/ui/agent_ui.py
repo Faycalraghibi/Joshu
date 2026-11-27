@@ -1443,9 +1443,20 @@ def create_console_agent(
         mode = PermissionMode.from_string(config.get("permission_mode", "default"))
     from joshu.core.permissions import project_approvals_file
 
+    approver: Any = ui.approve if interactive else None
+    ide_server = _start_ide_integration(config, quiet) if interactive else None
+    if ide_server is not None:
+        from joshu.ide.review import ide_review_approver
+
+        def tell(message: str) -> None:
+            ui._stop_spinner()
+            ui.console.print(f"[dim]{message}[/dim]")
+
+        approver = ide_review_approver(ui.approve, ide_server, notify=tell)
+
     permissions = PermissionManager(
         mode,
-        approver=ui.approve if interactive else None,
+        approver=approver,
         sandbox=sandbox,
         sandboxed_shell=sandbox_auto_allow,
         approvals_file=project_approvals_file() if interactive else None,
@@ -1460,4 +1471,37 @@ def create_console_agent(
         persist=config.get("save_sessions", True),
         **extra_options,
     )
+    if ide_server is not None:
+        from joshu.ide.review import ide_context_note
+
+        agent.context_providers.append(ide_context_note(ide_server))
     return agent, ui
+
+
+def _start_ide_integration(config: Any, quiet: bool) -> Any:
+    """
+    The in-process IDE server for the VS Code companion (ide_integration:
+    auto starts it in VS Code's integrated terminal), or None.
+    """
+    import os
+
+    setting = str(config.get("ide_integration", "auto")).strip().lower()
+    if setting in ("false", "off", "no", "0"):
+        return None
+    if setting not in ("true", "on", "yes", "1") and os.environ.get("TERM_PROGRAM") != "vscode":
+        return None
+    try:
+        from joshu.commands.ide import ide_enable
+        from joshu.ide.server import get_ide_server
+
+        ide_enable()
+        import atexit
+
+        atexit.register(get_ide_server().stop_sync)
+        server = get_ide_server()
+        return server if server.is_running else None
+    except Exception as e:
+        import logging
+
+        logging.getLogger(__name__).debug(f"IDE integration not started: {e}")
+        return None
