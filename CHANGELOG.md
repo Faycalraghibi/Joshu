@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Managed settings: `allow_auto_mode: false`, `managed_rules_only` (only the administrator's permission rules and no saved approvals), and `mcp_allowed_servers` / `mcp_denied_servers` by name, command line or URL.
 - Permission rules accept globs in the tool name (`read_*`), and MCP tools match `mcp__<server>__<tool>`, so one rule can cover a whole server (`mcp__github__*`).
 - `shell_sandbox.fail_if_unavailable`: when no sandbox can run, the agent's shell commands are refused instead of running unsandboxed.
 - Sandboxed shell commands can't change git hooks, `.git/config`, `.joshu/`, `.claude/` or shell startup files inside the project (`shell_sandbox.protect`), so they can't plant code that runs later outside the sandbox.

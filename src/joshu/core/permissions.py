@@ -347,6 +347,20 @@ def bypass_allowed() -> bool:
     return bool(get_config_manager().get("allow_bypass", True))
 
 
+def auto_mode_allowed() -> bool:
+    """False when the allow_auto_mode setting (normally managed) forbids auto mode."""
+    from joshu.core.config import get_config_manager
+
+    return bool(get_config_manager().get("allow_auto_mode", True))
+
+
+def managed_rules_only() -> bool:
+    """True when managed settings say only the administrator's rules apply."""
+    from joshu.core.config import get_config_manager
+
+    return bool(get_config_manager().get("managed_rules_only", False))
+
+
 class PermissionManager:
     """Decides whether a tool call may run."""
 
@@ -373,6 +387,7 @@ class PermissionManager:
                 kept (project_approvals_file()); None offers only per-session ones
         """
         self.bypass_refused = False
+        self.auto_refused = False
         self.mode = mode
         self.approver = approver
         self.sandbox = sandbox
@@ -384,6 +399,8 @@ class PermissionManager:
         self.rules = rules
         self._always_allowed_tools: Set[str] = set()
         self._always_allowed_commands: Set[str] = set()
+        if managed_rules_only():
+            approvals_file = None  # saved answers are the user's rules too
         self.approvals_file = approvals_file
         if approvals_file is not None:
             saved = _read_approvals(approvals_file)
@@ -403,6 +420,10 @@ class PermissionManager:
         if value == PermissionMode.BYPASS and not bypass_allowed():
             logger.warning("Bypass mode is turned off by your administrator; using default")
             self.bypass_refused = True
+            value = PermissionMode.DEFAULT
+        if value == PermissionMode.AUTO and not auto_mode_allowed():
+            logger.warning("Auto mode is turned off by your administrator; using default")
+            self.auto_refused = True
             value = PermissionMode.DEFAULT
         self._mode = value
 

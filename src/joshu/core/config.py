@@ -101,6 +101,15 @@ DEFAULT_CONFIG = {
     # False forbids bypass mode (Shift+Tab, --permission-mode bypass, -y); meant
     # for managed settings
     "allow_bypass": True,
+    # False forbids auto mode (a model reviews actions); meant for managed settings
+    "allow_auto_mode": True,
+    # True in managed settings: only the administrator's permission rules
+    # apply (other layers' rules and saved approvals are ignored)
+    "managed_rules_only": False,
+    # MCP servers that may be added: names, "command:<glob>" (the command
+    # line) or "url:<glob>"; None: any. The deny list wins over it.
+    "mcp_allowed_servers": None,
+    "mcp_denied_servers": None,
     # A2A clients may ask for bypass mode only when the server allows it
     "a2a_allow_bypass": False,
     # web_fetch refuses localhost and private addresses unless this is true
@@ -147,6 +156,15 @@ def _coerce_config_value(key: str, value: Any) -> Tuple[bool, Any]:
         text = str(value or "").strip().lower()
         text = "" if text in ("auto", "default", "none") else text
         return text in ("", "low", "medium", "high", "xhigh", "max"), text
+
+    if key in ("mcp_allowed_servers", "mcp_denied_servers"):
+        if value is None:
+            return True, None
+        if isinstance(value, str):
+            value = [value]
+        return isinstance(value, list), [str(v) for v in value] if isinstance(
+            value, list
+        ) else value
 
     # lsp: false, or {language: command}
     if key == "lsp":
@@ -247,6 +265,10 @@ class JoshuConfig:
     thinking: str = "auto"
     effort: str = ""
     allow_bypass: bool = True
+    allow_auto_mode: bool = True
+    managed_rules_only: bool = False
+    mcp_allowed_servers: Optional[List[str]] = None
+    mcp_denied_servers: Optional[List[str]] = None
     a2a_allow_bypass: bool = False
     web_fetch_allow_private: bool = False
     read_images: bool = True
@@ -474,9 +496,15 @@ class ConfigManager:
             return None
         if key in self.locked_keys():
             return f"{key} is set by your administrator ({managed_settings_path()})"
-        if key == "permission_mode" and str(value).strip().lower() == "bypass":
+        if key == "permissions" and self.get("managed_rules_only", False):
+            return f"only your administrator's permission rules apply ({managed_settings_path()})"
+        mode = str(value).strip().lower()
+        if key == "permission_mode" and mode == "bypass":
             if not self.get("allow_bypass", True):
                 return "bypass mode is turned off by your administrator"
+        if key == "permission_mode" and mode == "auto":
+            if not self.get("allow_auto_mode", True):
+                return "auto mode is turned off by your administrator"
         return None
 
     def _effective_value(self, key: str) -> Any:
@@ -496,7 +524,11 @@ class ConfigManager:
                 merged["permissions"] = _union_rules(
                     merged.get("permissions"), self._managed_data["permissions"]
                 )
+            if self._managed_data.get("managed_rules_only"):
+                merged["permissions"] = self._managed_data.get("permissions") or {}
             if merged.get("allow_bypass") is False and merged.get("permission_mode") == "bypass":
+                merged["permission_mode"] = "default"
+            if merged.get("allow_auto_mode") is False and merged.get("permission_mode") == "auto":
                 merged["permission_mode"] = "default"
         self.config = JoshuConfig.from_dict(merged)
 

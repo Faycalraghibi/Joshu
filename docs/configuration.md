@@ -115,6 +115,24 @@ permissions:                 # added to everyone's rules, which can't drop them
 
 `joshu config --list` and `/doctor` show the file and which settings it locks.
 
+More settings meant for this file:
+
+```yaml
+allow_auto_mode: false       # no auto mode (a model reviewing actions)
+managed_rules_only: true     # only these permission rules apply: everyone
+permissions:                 # else's rules and saved approvals are ignored
+  allow: ["run_shell_command(npm test)"]
+mcp_allowed_servers:         # only these MCP servers can be added
+  - github                   # by name
+  - "command:npx -y @modelcontextprotocol/*"   # by command line (glob)
+  - "url:https://*.example.com/*"              # by URL (glob)
+mcp_denied_servers: ["url:*untrusted.dev*"]    # wins over the allow list
+```
+
+A name can be chosen by whoever writes the server's config, so list
+`command:` or `url:` entries when that matters. Without
+`mcp_allowed_servers` any server can be added; an empty list allows none.
+
 ## Reference
 
 ### Model
@@ -146,6 +164,10 @@ permissions:                 # added to everyone's rules, which can't drop them
 | `thinking` | string | `on` | Reasoning models' thinking: `on` (the model's default), `off`, or `auto` (skip it on the call right after successful reads and searches). Uses the provider's `no_thinking_options` (set for NVIDIA, vLLM and OpenRouter); other providers ignore it. A request saying "think hard", "think harder" or "ultrathink" always thinks, with the provider's `high_effort_options` (OpenRouter: `reasoning.effort: high`; set e.g. `{"reasoning_effort": "high"}` for an OpenAI reasoning model) |
 | `effort` | string | `""` | Reasoning effort sent with every call: `low`, `medium`, `high`, `xhigh`, `max`, or empty for the provider's default (`/effort`, `--effort`). Anthropic: `output_config.effort` on adaptive-thinking models (Opus 4.6+, Sonnet 4.6+, the 5.x models), a thinking budget that grows with the level on older ones. OpenAI Responses and providers with `high_effort_options`: `low`/`medium`/`high` (`xhigh` and `max` send `high`). "think hard" raises a lower level to `high` |
 | `allow_bypass` | boolean | `true` | `false` forbids bypass mode everywhere; meant for managed settings |
+| `allow_auto_mode` | boolean | `true` | `false` forbids auto mode everywhere; meant for managed settings |
+| `managed_rules_only` | boolean | `false` | In managed settings: only the administrator's permission rules apply |
+| `mcp_allowed_servers` | list | none | MCP servers that may be added (names, `command:<glob>`, `url:<glob>`); none set: any |
+| `mcp_denied_servers` | list | none | MCP servers that may not be added; wins over the allow list |
 | `retry_broken_replies` | boolean | `true` | Send a broken final reply back to the model (a tool call written as text, or a few words right after a failed tool call), up to twice per request |
 | `context_window` | integer | `128000` | Model context size in tokens; when unset, the model's own window for known families (Claude, GPT, Gemini), else 128000 |
 | `clear_tool_results_at` | integer | `60000` | Clear old tool results past this many tokens (at most half the window; 0 = never) |

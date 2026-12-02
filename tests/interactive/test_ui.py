@@ -394,6 +394,14 @@ def test_shift_tab_cycles_modes(mode):
     assert mode.cycle_mode() == "default" and mode.interaction_mode == "agent"
 
 
+def test_shift_tab_skips_auto_mode_when_it_is_turned_off(mode):
+    mode.config_manager.set("permission_mode", "default")
+    mode.config_manager.set("allow_auto_mode", False)
+
+    assert mode.cycle_mode() == "accept_edits"
+    assert mode.cycle_mode() == "plan"
+
+
 def test_question_mark_shows_shortcuts(mode):
     mode._show_message = MagicMock()
     mode._handle_user_input("?")

@@ -565,6 +565,8 @@ class InteractiveMode:
     def cycle_mode(self) -> str:
         """Shift+Tab: default -> accept edits -> auto -> plan (-> bypass if started in it)."""
         order = ["default", "accept_edits", "auto", "plan"]
+        if not self.config_manager.get("allow_auto_mode", True):
+            order.remove("auto")  # turned off by the administrator
         order += ["bypass"] if self._bypass_cycle else []
         current = self.current_mode()
         following = (
