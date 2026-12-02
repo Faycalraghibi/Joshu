@@ -135,12 +135,32 @@ _RULE_SUBJECT = {
     PATCH_TOOL: "path",  # matched against each file of the patch
     "web_fetch": "url",
 }
-_RULE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:\((.*)\))?\s*$")
+_RULE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.*?-]+)\s*(?:\((.*)\))?\s*$")
+
+
+def tool_rule_names(tool_name: str) -> List[str]:
+    """
+    The names a rule's tool part can match for this tool: its own, and for an
+    MCP tool mcp__<server>__<tool> (the server's own tool name), so rules can
+    name a server's tools whatever Joshu registered them as.
+    """
+    names = [tool_name]
+    from joshu.core.tool_registry import ToolRegistry
+
+    spec = ToolRegistry().get_tool(tool_name)
+    definition = getattr(getattr(spec, "function", None), "definition", None)
+    server = getattr(definition, "server_name", None)
+    if server and getattr(definition, "name", None):
+        names.append(f"mcp__{server}__{definition.name}")
+    return names
 
 
 @dataclass
 class PermissionRule:
-    """`tool` or `tool(pattern)`; the pattern is a glob over the tool's main argument."""
+    """
+    `tool` or `tool(pattern)`; the pattern is a glob over the tool's main
+    argument. The tool part may be a glob too (`read_*`, `mcp__github__*`).
+    """
 
     tool: str
     pattern: Optional[str] = None
@@ -154,7 +174,7 @@ class PermissionRule:
         return cls(match.group(1), pattern.strip() if pattern is not None else None)
 
     def matches(self, tool_name: str, arguments: Dict[str, Any]) -> bool:
-        if tool_name != self.tool:
+        if tool_name != self.tool and not self._names_tool(tool_name):
             return False
         if self.pattern is None:
             return True
@@ -172,6 +192,15 @@ class PermissionRule:
         if tool_name == "web_fetch" and "://" in self.pattern:
             return _url_matches(subject, self.pattern)
         return fnmatch.fnmatchcase(subject, self.pattern)
+
+    def _names_tool(self, tool_name: str) -> bool:
+        wildcard = any(c in self.tool for c in "*?")
+        if not wildcard and not self.tool.startswith("mcp__"):
+            return False
+        return any(
+            fnmatch.fnmatchcase(name, self.tool) if wildcard else name == self.tool
+            for name in tool_rule_names(tool_name)
+        )
 
     def __str__(self) -> str:
         return self.tool if self.pattern is None else f"{self.tool}({self.pattern})"
