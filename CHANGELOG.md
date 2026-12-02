@@ -4,6 +4,8 @@ All notable changes to the Joshu project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Added
 - Agent teams: the main agent starts named teammates (`spawn_teammate`, up to 5) that work at the same time and keep their conversation. Members message each other and the lead (`send_message`; an idle teammate wakes up on a message), share a task list (`team_tasks`: add, claim, done, wait), and each teammate's answer goes to the lead when it finishes a run. Teammates are read-only unless started with `edit` (then each run works in its own worktree, applied when it ends). `/team` shows the team or messages a teammate (`joshu.core.team`).
 - Background sub-agents can edit: `task` with `background: true` and `edit: true` works in its own worktree while the agent goes on, and its changes are applied to the working tree when it finishes (or kept on its branch). It can't ask for approval from the background, so what would ask is refused (auto mode still reviews).
