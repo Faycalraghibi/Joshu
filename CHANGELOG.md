@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `shell_sandbox.fail_if_unavailable`: when no sandbox can run, the agent's shell commands are refused instead of running unsandboxed.
 - Sandboxed shell commands can't change git hooks, `.git/config`, `.joshu/`, `.claude/` or shell startup files inside the project (`shell_sandbox.protect`), so they can't plant code that runs later outside the sandbox.
 - `shell_sandbox.network` can be a list of domains (`[github.com, "*.pypi.org"]`): sandboxed commands keep no network of their own and reach only those domains through a proxy Joshu runs (HTTPS tunnels and plain HTTP; other hosts get 403). Seatbelt may only connect to the proxy's port; bubblewrap, and Docker on Linux, reach it through a bridge to its Unix socket. The system prompt names the allowed domains.
 - IDE diff review: running in VS Code's integrated terminal, Joshu starts its IDE server by itself (`ide_integration`: `auto`, `true`, `false`). Edits that need approval open in VS Code as native diffs with Accept / Reject (one per file; rejecting tells the model, no answer in 10 minutes falls back to the terminal), and the active file, cursor line and selection go with the next request when they change. The companion extension now connects to the session of its own workspace, skips servers whose process has ended, and shows and answers the diffs (its Accept / Reject commands were placeholders).
