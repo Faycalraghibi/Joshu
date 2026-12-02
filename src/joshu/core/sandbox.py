@@ -20,6 +20,9 @@ Configured in config.yaml:
                           # (commands flagged unsafe still ask)
       hide: [~/.ssh, ...] # paths sandboxed commands can't read (bubblewrap,
                           # seatbelt); default: common credential locations
+      protect: [.git/hooks/, .joshu/, ...]  # read-only inside the workspace
+                          # (all backends); default: git hooks and config,
+                          # agent settings, shell startup files
 
 `auto` picks the first backend that works on this machine. If the requested
 sandbox isn't available, commands run unsandboxed and still need approval.
@@ -63,6 +66,25 @@ DEFAULT_HIDDEN = [
     "~/.pypirc",
     "~/.joshu/config.yaml",
 ]
+# Writable places a command could use to run code later, outside the sandbox
+# (git hooks, agent settings, shell startup files): read-only when they are
+# inside the workspace (shell_sandbox.protect). Relative to the workspace; a
+# trailing slash marks a folder, so it's protected even before it exists.
+DEFAULT_PROTECTED = [
+    ".git/hooks/",
+    ".git/config",
+    ".joshu/",
+    ".claude/",
+    "~/.bashrc",
+    "~/.bash_profile",
+    "~/.bash_login",
+    "~/.profile",
+    "~/.zshrc",
+    "~/.zprofile",
+    "~/.zshenv",
+    "~/.zlogin",
+    "~/.config/fish/",
+]
 
 
 @dataclass
@@ -74,6 +96,7 @@ class SandboxSettings:
     hide: List[str] = field(default_factory=lambda: list(DEFAULT_HIDDEN))
     # Domains reachable through the proxy (network set to a list)
     allowed_domains: List[str] = field(default_factory=list)
+    protect: List[str] = field(default_factory=lambda: list(DEFAULT_PROTECTED))
 
     @classmethod
     def from_config(cls, data: Optional[Dict[str, Any]]) -> "SandboxSettings":
@@ -105,6 +128,7 @@ class SandboxSettings:
             image=str(data.get("image") or DEFAULT_DOCKER_IMAGE),
             auto_allow=bool(data.get("auto_allow", True)),
             hide=[str(p) for p in data.get("hide", DEFAULT_HIDDEN) or []],
+            protect=[str(p) for p in data.get("protect", DEFAULT_PROTECTED) or []],
         )
 
 
@@ -119,10 +143,12 @@ class Sandbox:
         network: bool = False,
         hide: Optional[List[str]] = None,
         allowed_domains: Optional[List[str]] = None,
+        protect: Optional[List[str]] = None,
     ) -> None:
         self.workspace = workspace.resolve()
         self.network = network
         self.hide = list(DEFAULT_HIDDEN if hide is None else hide)
+        self.protect = list(DEFAULT_PROTECTED if protect is None else protect)
         self.allowed_domains = [] if network else list(allowed_domains or [])
         self._proxy: Any = None
 
@@ -173,6 +199,32 @@ class Sandbox:
             paths.append(path)
         return paths
 
+    def protected_paths(self) -> List[Tuple[Path, bool]]:
+        """
+        (path, is a folder) for each protected entry inside the workspace.
+
+        A missing entry counts when its parent exists (a command could create
+        it); entries outside the workspace are already read-only.
+        """
+        found: List[Tuple[Path, bool]] = []
+        for entry in self.protect:
+            folder = entry.endswith(("/", "\\"))
+            path = Path(entry.rstrip("/\\") or entry).expanduser()
+            if not path.is_absolute():
+                path = self.workspace / path
+            path = path.resolve()
+            if path == self.workspace:
+                continue
+            try:
+                path.relative_to(self.workspace)
+            except ValueError:
+                continue
+            if path.exists():
+                found.append((path, path.is_dir()))
+            elif path.parent.is_dir():
+                found.append((path, folder))
+        return found
+
     def argv(self, command: str, cwd: Optional[Path] = None) -> List[str]:
         """The program and arguments that run `command` inside the sandbox."""
         raise NotImplementedError
@@ -185,10 +237,16 @@ class Sandbox:
         """One line for the system prompt."""
         net = self._network_text()
         hidden = " credential files (~/.ssh, ...) can't be read;" if self.hide else ""
+        protected = self._protected_text()
         return (
             f"Shell commands run in a {self.name} sandbox: they can write only inside the "
-            f"working directory and temp files;{hidden} {net}."
+            f"working directory and temp files;{protected}{hidden} {net}."
         )
+
+    def _protected_text(self) -> str:
+        if not self.protect:
+            return ""
+        return " git hooks, git config and agent settings (.joshu, .claude) are read-only;"
 
     def _cwd(self, cwd: Optional[Path]) -> Path:
         cwd = (cwd or self.workspace).resolve()
@@ -205,6 +263,18 @@ class BubblewrapSandbox(Sandbox):
     def _hide_args(self) -> List[str]:
         return [arg for path in self.hidden_paths() for arg in _bwrap_hide(path)]
 
+    def _protect_args(self) -> List[str]:
+        args: List[str] = []
+        for path, folder in self.protected_paths():
+            p = str(path)
+            if path.exists():
+                args += ["--ro-bind", p, p]
+            elif folder:
+                # Missing: an empty read-only folder in its place, so nothing
+                # can be created there (leaves an empty folder in the project)
+                args += ["--tmpfs", p, "--remount-ro", p]
+        return args
+
     def argv(self, command: str, cwd: Optional[Path] = None) -> List[str]:
         ws = str(self.workspace)
         args = [
@@ -214,6 +284,7 @@ class BubblewrapSandbox(Sandbox):
             "--proc", "/proc",
             "--tmpfs", "/tmp",
             "--bind", ws, ws,
+            *self._protect_args(),
             *self._hide_args(),
             "--chdir", str(self._cwd(cwd)),
             "--unshare-pid",
@@ -260,6 +331,10 @@ class SeatbeltSandbox(Sandbox):
             ' (subpath "/private/tmp") (subpath "/private/var/folders")'
             ' (literal "/dev/null") (literal "/dev/tty") (literal "/dev/zero"))',
         ]
+        # After the allow rule: the last matching rule wins
+        for path, folder in self.protected_paths():
+            kind = "subpath" if folder else "literal"
+            rules.append(f"(deny file-write* ({kind} {seatbelt_string(str(path))}))")
         if not self.network:
             rules.append("(deny network*)")
             proxy = self.proxy()
@@ -287,8 +362,9 @@ class DockerSandbox(Sandbox):
         network: bool = False,
         image: str = "",
         allowed_domains: Optional[List[str]] = None,
+        protect: Optional[List[str]] = None,
     ) -> None:
-        super().__init__(workspace, network, allowed_domains=allowed_domains)
+        super().__init__(workspace, network, allowed_domains=allowed_domains, protect=protect)
         self.image = image or DEFAULT_DOCKER_IMAGE
         # The bridge needs a Unix socket mounted from the host (Linux)
         if self.allowed_domains and (os.name == "nt" or platform.system() != "Linux"):
@@ -302,6 +378,11 @@ class DockerSandbox(Sandbox):
         relative = self._cwd(cwd).relative_to(self.workspace)
         workdir = str(PurePosixPath(DOCKER_WORKDIR, *relative.parts))
         args = ["docker", "run", "--rm", "-v", f"{self.workspace}:{DOCKER_WORKDIR}", "-w", workdir]
+        for path, _ in self.protected_paths():
+            # Only existing ones: Docker would create a missing one as root
+            if path.exists():
+                inside = PurePosixPath(DOCKER_WORKDIR, *path.relative_to(self.workspace).parts)
+                args += ["-v", f"{path}:{inside}:ro"]
         if hasattr(os, "getuid"):
             # Not root: files it writes belong to the user, and it can't do
             # what only root can in the container
@@ -322,7 +403,7 @@ class DockerSandbox(Sandbox):
         return (
             f"Shell commands run in a Linux Docker container ({self.image}) with the working "
             f"directory mounted at {DOCKER_WORKDIR}: use POSIX shell syntax and relative paths; "
-            f"only files under {DOCKER_WORKDIR} persist; {net}."
+            f"only files under {DOCKER_WORKDIR} persist;{self._protected_text()} {net}."
         )
 
 
@@ -352,13 +433,13 @@ def resolve_sandbox(
 
     candidates = {
         "bubblewrap": lambda: BubblewrapSandbox(
-            workspace, settings.network, settings.hide, settings.allowed_domains
+            workspace, settings.network, settings.hide, settings.allowed_domains, settings.protect
         ),
         "seatbelt": lambda: SeatbeltSandbox(
-            workspace, settings.network, settings.hide, settings.allowed_domains
+            workspace, settings.network, settings.hide, settings.allowed_domains, settings.protect
         ),
         "docker": lambda: DockerSandbox(
-            workspace, settings.network, settings.image, settings.allowed_domains
+            workspace, settings.network, settings.image, settings.allowed_domains, settings.protect
         ),
     }
     order = list(candidates) if settings.mode == "auto" else [settings.mode]
