@@ -19,6 +19,40 @@ from joshu.mcp.transports.stdio import StdioTransport
 logger = logging.getLogger(__name__)
 
 
+def _server_matches(config: MCPServerConfig, entry: str) -> bool:
+    """An mcp_allowed_servers / mcp_denied_servers entry against a server."""
+    import fnmatch
+
+    entry = str(entry).strip()
+    if entry.startswith("command:"):
+        if not config.command:
+            return False
+        line = " ".join([config.command, *[str(a) for a in config.args]])
+        return fnmatch.fnmatchcase(line, entry[len("command:") :].strip())
+    if entry.startswith("url:"):
+        return bool(config.url) and fnmatch.fnmatchcase(
+            str(config.url), entry[len("url:") :].strip()
+        )
+    return fnmatch.fnmatchcase(config.name, entry)
+
+
+def mcp_server_allowed(config: MCPServerConfig) -> bool:
+    """
+    Whether managed settings let this server be added: not matched by
+    mcp_denied_servers, and matched by mcp_allowed_servers when it is set.
+    """
+    from joshu.core.config import get_config_manager
+
+    manager = get_config_manager()
+    denied = manager.get("mcp_denied_servers") or []
+    if any(_server_matches(config, entry) for entry in denied):
+        return False
+    allowed = manager.get("mcp_allowed_servers")
+    if allowed is None:
+        return True
+    return any(_server_matches(config, entry) for entry in allowed)
+
+
 class MCPServerRegistry:
     """
     Registry for managing MCP server configurations and connections.
@@ -64,6 +98,9 @@ class MCPServerRegistry:
         """
         if not config.validate():
             raise MCPConfigurationError("Invalid server configuration", config.name)
+        if not mcp_server_allowed(config):
+            logger.warning(f"MCP server '{config.name}' is not allowed by your administrator")
+            return False
 
         if config.name in self._servers:
             logger.warning(f"Server '{config.name}' already exists, updating")
