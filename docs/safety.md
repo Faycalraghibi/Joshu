@@ -162,6 +162,28 @@ Keys elsewhere that show up in tool output are still masked before the model
 sees them, and without network nothing can leave the machine. Docker mounts
 only the working directory.
 
+### Read-only places inside the project
+
+Some files in the working directory make code run later, outside the sandbox:
+git hooks, `core.hooksPath` or aliases in `.git/config`, Joshu's and Claude
+Code's project settings (which can allow commands or add hooks), and shell
+startup files when the project is your home folder. They stay read-only for
+sandboxed commands (`protect`, every backend). The default list:
+
+```yaml
+shell_sandbox:
+  protect: [.git/hooks/, .git/config, .joshu/, .claude/, ~/.bashrc,
+            ~/.bash_profile, ~/.bash_login, ~/.profile, ~/.zshrc, ~/.zprofile,
+            ~/.zshenv, ~/.zlogin, ~/.config/fish/]
+```
+
+Paths are relative to the working directory; a trailing `/` marks a folder.
+Entries outside the working directory are skipped (already read-only). A
+missing folder is protected too: bubblewrap mounts an empty read-only folder
+there (it stays behind, empty), seatbelt denies creating it; Docker protects
+only what exists. `protect: []` turns it off. Joshu's own edit tools are not
+affected; they go through the permission rules.
+
 ### Allowing some domains
 
 `network` can also be a list of domains: commands still have no network of
