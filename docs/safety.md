@@ -65,6 +65,10 @@ can't be chosen for it. A word that only mentions a program doesn't count:
   ```
 
   Add one from the session with `/permissions ask <rule>`.
+- The tool part of a rule can be a glob too: `read_*`, `*_file(*.lock)`.
+  An MCP tool also answers to `mcp__<server>__<tool>` (the server's own name
+  for it), so `deny: ["mcp__github__*"]` covers every tool of the `github`
+  server and `ask: ["mcp__*"]` every MCP tool.
 - The approval prompt offers "don't ask again" for the session or for the
   project. Project answers are saved under `~/.joshu/projects/<project>/approvals.json`
   (never in the repository, so a cloned project can't approve its own
