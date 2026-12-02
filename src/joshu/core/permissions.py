@@ -399,6 +399,13 @@ class PermissionManager:
         denied_by = self.rules.denies(tool_name, arguments)
         if denied_by is not None:
             return PermissionDecision(False, f"Blocked by the permission rule '{denied_by}'.")
+        if tool_name == SHELL_TOOL:
+            # A required sandbox is missing: refuse without asking
+            from joshu.tools.shell_tool import get_shell_config
+
+            refusal = get_shell_config().refusal
+            if refusal:
+                return PermissionDecision(False, refusal)
 
         # Protected files (.env, keys, ...) always need an explicit yes, in every mode
         from joshu.core.secrets import sensitive_reason

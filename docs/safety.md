@@ -184,6 +184,22 @@ there (it stays behind, empty), seatbelt denies creating it; Docker protects
 only what exists. `protect: []` turns it off. Joshu's own edit tools are not
 affected; they go through the permission rules.
 
+### When no sandbox can run
+
+By default, if the sandbox asked for can't run on this machine, Joshu warns and
+shell commands run unsandboxed, asking for approval. With
+`fail_if_unavailable: true` they are refused instead, without asking; the
+agent is told why and can still use the file tools:
+
+```yaml
+shell_sandbox:
+  mode: auto
+  fail_if_unavailable: true
+```
+
+It applies to the agent's shell tool, not to `!` commands you type or to
+`verify_command`.
+
 ### Allowing some domains
 
 `network` can also be a list of domains: commands still have no network of

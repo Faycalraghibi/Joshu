@@ -70,6 +70,8 @@ class ShellConfig:
 
     # OS-level sandbox (joshu.core.sandbox.Sandbox) commands are wrapped in
     sandbox: Optional[Any] = None
+    # Why the agent's shell commands are refused (a required sandbox is missing)
+    refusal: Optional[str] = None
 
 
 # Global configuration (can be overridden)
@@ -171,6 +173,11 @@ def _matches_blocked(command: str, blocked: str) -> bool:
 def set_shell_sandbox(sandbox: Optional[Any]) -> None:
     """Run every shell command through `sandbox` (None: run directly)."""
     get_shell_config().sandbox = sandbox
+
+
+def set_shell_refusal(reason: Optional[str]) -> None:
+    """Refuse the agent's shell commands with `reason` (None: run them)."""
+    get_shell_config().refusal = reason
 
 
 def _sandboxed_argv(command: str, cwd: Optional[str]) -> List[str]:
@@ -832,6 +839,9 @@ def run_shell_command_tool(
             "success": False,
             "error": "Empty command provided",
         }
+    refusal = get_shell_config().refusal
+    if refusal:
+        return {"success": False, "error": refusal}
     multiline = multiline_error(command)
     if multiline:
         return {"success": False, "error": multiline}

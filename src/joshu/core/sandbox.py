@@ -23,6 +23,8 @@ Configured in config.yaml:
       protect: [.git/hooks/, .joshu/, ...]  # read-only inside the workspace
                           # (all backends); default: git hooks and config,
                           # agent settings, shell startup files
+      fail_if_unavailable: false  # true: no sandbox here means the agent's
+                          # shell commands are refused, not run unsandboxed
 
 `auto` picks the first backend that works on this machine. If the requested
 sandbox isn't available, commands run unsandboxed and still need approval.
@@ -97,6 +99,8 @@ class SandboxSettings:
     # Domains reachable through the proxy (network set to a list)
     allowed_domains: List[str] = field(default_factory=list)
     protect: List[str] = field(default_factory=lambda: list(DEFAULT_PROTECTED))
+    # No sandbox available: refuse shell commands instead of running them bare
+    fail_if_unavailable: bool = False
 
     @classmethod
     def from_config(cls, data: Optional[Dict[str, Any]]) -> "SandboxSettings":
@@ -129,7 +133,20 @@ class SandboxSettings:
             auto_allow=bool(data.get("auto_allow", True)),
             hide=[str(p) for p in data.get("hide", DEFAULT_HIDDEN) or []],
             protect=[str(p) for p in data.get("protect", DEFAULT_PROTECTED) or []],
+            fail_if_unavailable=_flag(data.get("fail_if_unavailable", False)),
         )
+
+
+def _flag(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "on", "1")
+    return bool(value)
+
+
+REFUSAL = (
+    "Shell commands are refused: shell_sandbox.fail_if_unavailable is set and no sandbox "
+    "can run here. Use the file tools, or ask the user to set up the sandbox."
+)
 
 
 class Sandbox:
@@ -498,14 +515,24 @@ def configure_shell_sandbox(
         (active sandbox or None, whether sandboxed commands skip approval,
         warning for the user or None)
     """
-    from joshu.tools.shell_tool import set_shell_sandbox
+    from joshu.tools.shell_tool import set_shell_refusal, set_shell_sandbox
 
     try:
         settings = SandboxSettings.from_config(data)
     except ValueError as e:
         set_shell_sandbox(None)
-        return None, False, f"Invalid shell_sandbox setting: {e}"
+        required = _flag((data or {}).get("fail_if_unavailable", False))
+        set_shell_refusal(REFUSAL if required else None)
+        refused = " Shell commands are refused." if required else ""
+        return None, False, f"Invalid shell_sandbox setting: {e}.{refused}"
 
     sandbox, warning = resolve_sandbox(settings, workspace)
     set_shell_sandbox(sandbox)
+    if sandbox is None and settings.mode != "off" and settings.fail_if_unavailable:
+        set_shell_refusal(REFUSAL)
+        warning = (warning or "").split(" Commands run unsandboxed")[0] + (
+            " Shell commands are refused (shell_sandbox.fail_if_unavailable)."
+        )
+    else:
+        set_shell_refusal(None)
     return sandbox, sandbox is not None and settings.auto_allow, warning
