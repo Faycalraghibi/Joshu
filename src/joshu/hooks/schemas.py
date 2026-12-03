@@ -66,6 +66,11 @@ class HookResponse:
     message: Optional[str] = None
     # Text added to the conversation for the model (before_agent, session_start)
     additional_context: Optional[str] = None
+    # before_tool: "allow" (no prompt; rules, plan mode and unsafe-command
+    # checks still apply) or "ask" (prompt even where it wouldn't)
+    permission: Optional[str] = None
+    # before_tool: the tool's arguments to use instead (a whole object)
+    updated_input: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
@@ -85,11 +90,22 @@ class HookResponse:
         context = data.get("additional_context", data.get("context")) or claude.get(
             "additional_context"
         )
+        action = data.get("action") or claude.get("action", "allow")
+        permission = data.get("permission") or claude.get("permission")
+        if action == "ask":
+            action, permission = "allow", "ask"
+        if permission == "deny":
+            action, permission = "block", None
+        if permission not in ("allow", "ask"):
+            permission = None
+        updated = data.get("updated_input", claude.get("updated_input"))
         return cls(
-            action=data.get("action") or claude.get("action", "allow"),
+            action=action,
             modified_data=data.get("modified_data"),
             message=data.get("message") or claude.get("message"),
             additional_context=str(context) if context else None,
+            permission=permission,
+            updated_input=updated if isinstance(updated, dict) else None,
         )
 
 

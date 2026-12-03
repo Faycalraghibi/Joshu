@@ -50,6 +50,9 @@ class RegisteredHook:
     matcher: Optional[str] = None
     # A "prompt" hook: a model decides, from this prompt and the event
     prompt: Optional[str] = None
+    # "block": a hook that crashes, times out or exits with a code other than
+    # 0 or 2 blocks the action (default "allow": it's ignored)
+    on_failure: str = "allow"
 
 
 class HookDispatcher:
@@ -136,6 +139,7 @@ class HookDispatcher:
         command: str,
         timeout: Optional[int] = None,
         matcher: Optional[str] = None,
+        on_failure: str = "allow",
     ) -> None:
         """Register a shell command as a hook (payload JSON on stdin)."""
         hook = RegisteredHook(
@@ -144,6 +148,7 @@ class HookDispatcher:
             command=command,
             timeout=timeout,
             matcher=matcher,
+            on_failure=on_failure,
         )
         self._hooks.setdefault(event, []).append(hook)
         logger.info(f"Registered hook for {event.value}: {command}")
@@ -231,6 +236,23 @@ class HookDispatcher:
             return HookResult(success=True, allowed=True)
 
         contexts: List[str] = []
+        # before_tool decisions: "ask" from any hook wins over "allow"
+        permission: Optional[str] = None
+        reasons: List[str] = []
+
+        def decide(response: Optional[HookResponse]) -> None:
+            nonlocal permission
+            if response is None:
+                return
+            if response.updated_input is not None:
+                payload.data["arguments"] = response.updated_input
+            if response.permission == "ask" or (
+                response.permission == "allow" and permission is None
+            ):
+                permission = response.permission
+                if response.message:
+                    reasons.append(response.message)
+
         for handler in python_hooks:
             try:
                 response = handler(payload)
@@ -244,6 +266,7 @@ class HookDispatcher:
                     )
                 if response.action == "modify" and response.modified_data:
                     payload.data.update(response.modified_data)
+                decide(response)
             except Exception as e:
                 logger.error(f"Python hook error: {e}")
 
@@ -262,6 +285,7 @@ class HookDispatcher:
                 payload.data.update(result.modified_data)
             if result.context:
                 contexts.append(result.context)
+            decide(result.response)
 
         return HookResult(
             success=True,
@@ -270,6 +294,8 @@ class HookDispatcher:
                 action="allow",
                 modified_data=payload.data if payload.data else None,
                 additional_context="\n\n".join(contexts) or None,
+                permission=permission,
+                message="; ".join(reasons) or None,
             ),
         )
 
@@ -348,6 +374,11 @@ class HookDispatcher:
                 logger.warning(f"Hook {hook.script_path} exited with code {exit_code}")
                 if result.stderr:
                     logger.warning(f"Hook stderr: {result.stderr[:200]}")
+                if hook.on_failure == "block":
+                    detail = result.stderr.strip()[:500]
+                    return self._failed(
+                        hook, f"exit code {exit_code}" + (f": {detail}" if detail else "")
+                    )
 
             return HookResult(
                 success=True,
@@ -358,6 +389,8 @@ class HookDispatcher:
 
         except subprocess.TimeoutExpired:
             logger.error(f"Hook timed out: {hook.script_path}")
+            if hook.on_failure == "block":
+                return self._failed(hook, "timed out")
             return HookResult(
                 success=False,
                 allowed=True,  # Allow on timeout (fail-open)
@@ -365,11 +398,24 @@ class HookDispatcher:
             )
         except Exception as e:
             logger.error(f"Hook execution error: {e}")
+            if hook.on_failure == "block":
+                return self._failed(hook, str(e))
             return HookResult(
                 success=False,
                 allowed=True,  # Allow on error (fail-open)
                 error=str(e),
             )
+
+    @staticmethod
+    def _failed(hook: RegisteredHook, what: str) -> HookResult:
+        """A failed hook with on_failure: block."""
+        name = hook.command or str(hook.script_path)
+        return HookResult(
+            success=False,
+            allowed=False,
+            response=HookResponse(action="block", message=f"the hook `{name}` failed ({what})"),
+            error=what,
+        )
 
     def list_hooks(self, event: Optional[HookEvent] = None) -> Dict[str, List[str]]:
         """
@@ -591,11 +637,19 @@ def _register_hooks(dispatcher: Any, settings: Dict[str, Any], where: str) -> Li
                 )
             elif isinstance(entry, dict) and str(entry.get("command", "")).strip():
                 timeout = entry.get("timeout")
+                on_failure = str(entry.get("on_failure", "allow")).strip().lower()
+                if on_failure not in ("allow", "block"):
+                    problems.append(
+                        f"{where}.{event_name}: on_failure must be allow or block, "
+                        f"not {entry.get('on_failure')!r}"
+                    )
+                    continue
                 dispatcher.register_command_hook(
                     event,
                     str(entry["command"]).strip(),
                     timeout=timeout if isinstance(timeout, int) and timeout > 0 else None,
                     matcher=str(entry["matcher"]) if entry.get("matcher") else None,
+                    on_failure=on_failure,
                 )
             else:
                 problems.append(f"{where}.{event_name}: invalid entry {entry!r}")
