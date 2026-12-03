@@ -24,25 +24,12 @@ if _is_version_fast_path():
 import typer  # noqa: E402
 from rich.console import Console  # noqa: E402
 
-# Import modular handlers
-from .cli_handlers.commands import (  # noqa: E402
-    handle_commands_list,
-    handle_config,
-    handle_examples,
-    handle_history,
-)
-from .cli_handlers.init import initialize_context, setup_logging  # noqa: E402
-from .cli_handlers.mcp_handler import (  # noqa: E402
-    mcp_add,
-    mcp_connect,
-    mcp_disconnect,
-    mcp_discover,
-    mcp_list,
-    mcp_remove,
-    mcp_status,
-)
-from .cli_handlers.search_handler import handle_search_command  # noqa: E402
-from .display import print_banner  # noqa: E402
+
+def print_banner(*args: Any, **kwargs: Any) -> Any:
+    """Imported only when a banner is printed."""
+    from .display import print_banner as _print_banner
+
+    return _print_banner(*args, **kwargs)
 
 
 def start_interactive_mode(*args: Any, **kwargs: Any) -> Any:
@@ -102,7 +89,9 @@ def main_callback(
     """Joshu - Natural language meets your terminal."""
     global context_provider, _current_model
 
-    config_manager, context_provider, _current_model = initialize_context()
+    from .cli_handlers.init import initialize_context
+
+    config_manager, context_provider, _current_model = initialize_context(with_context=False)
     # Only commands that start a conversation show the banner; `run` prints it
     # itself (headless runs print only the result), and commands like
     # `models` or `config` print just their output
@@ -438,6 +427,8 @@ def config(
     edit: bool = typer.Option(False, "--edit", "-e", help="Open configuration file in editor."),
 ) -> None:
     """Manage Joshu configuration."""
+    from .cli_handlers.commands import handle_config
+
     handle_config(list_config, get, set, reset, edit)
 
 
@@ -525,6 +516,8 @@ def _start_interactive(
 
     if sandbox is None:
         sandbox = config_manager.get("sandbox_enabled", True)
+
+    from .cli_handlers.init import setup_logging
 
     setup_logging(verbose)
     start_interactive_mode(
@@ -706,6 +699,8 @@ def run(
         return
 
     if streaming:
+        from .cli_handlers.init import setup_logging
+
         setup_logging(verbose)
         raise typer.Exit(
             code=run_stream_json(
@@ -740,6 +735,8 @@ def run(
     if yes and permission_mode is None:
         permission_mode = "bypass"
 
+    from .cli_handlers.init import setup_logging
+
     setup_logging(verbose)
     exit_code = execute_agent_prompt(
         prompt,
@@ -765,12 +762,20 @@ def history(
 ) -> None:
     """Show command execution history."""
     global context_provider
+    from .cli_handlers.commands import handle_history
+
+    if context_provider is None:
+        from joshu.core.context_provider import ContextProvider
+
+        context_provider = ContextProvider()
     handle_history(limit, context_provider)
 
 
 @app.command()
 def examples() -> None:
     """Show usage examples for Joshu."""
+    from .cli_handlers.commands import handle_examples
+
     handle_examples()
 
 
@@ -781,6 +786,8 @@ def commands(
     ),
 ) -> None:
     """Show available command categories and examples."""
+    from .cli_handlers.commands import handle_commands_list
+
     handle_commands_list(category)
 
 
@@ -907,6 +914,8 @@ def search(
     ),
 ) -> None:
     """Search the web for information."""
+    from .cli_handlers.search_handler import handle_search_command
+
     handle_search_command(query, max_results)
 
 
@@ -914,6 +923,8 @@ def search(
 @mcp_app.command("list")
 def mcp_list_cmd() -> None:
     """List all configured MCP servers and their status."""
+    from .cli_handlers.mcp_handler import mcp_list
+
     mcp_list()
 
 
@@ -935,6 +946,8 @@ def mcp_add_cmd(
     disabled: bool = typer.Option(False, "--disabled", help="Add server as disabled"),
 ) -> None:
     """Add a new MCP server configuration."""
+    from .cli_handlers.mcp_handler import mcp_add
+
     mcp_add(name, command, url, args, transport, not disabled)
 
 
@@ -944,6 +957,8 @@ def mcp_remove_cmd(
     force: bool = typer.Option(False, "--force", "-f", help="Skip confirmation prompt"),
 ) -> None:
     """Remove an MCP server configuration."""
+    from .cli_handlers.mcp_handler import mcp_remove
+
     mcp_remove(name, force)
 
 
@@ -952,6 +967,8 @@ def mcp_status_cmd(
     name: Optional[str] = typer.Argument(None, help="Specific server name"),
 ) -> None:
     """Show detailed status of MCP servers."""
+    from .cli_handlers.mcp_handler import mcp_status
+
     mcp_status(name)
 
 
@@ -960,6 +977,8 @@ def mcp_connect_cmd(
     name: Optional[str] = typer.Argument(None, help="Server name, or all if not specified"),
 ) -> None:
     """Connect to MCP server(s)."""
+    from .cli_handlers.mcp_handler import mcp_connect
+
     mcp_connect(name)
 
 
@@ -968,12 +987,16 @@ def mcp_disconnect_cmd(
     name: Optional[str] = typer.Argument(None, help="Server name, or all if not specified"),
 ) -> None:
     """Disconnect from MCP server(s)."""
+    from .cli_handlers.mcp_handler import mcp_disconnect
+
     mcp_disconnect(name)
 
 
 @mcp_app.command("discover")
 def mcp_discover_cmd() -> None:
     """Discover and list tools from all connected MCP servers."""
+    from .cli_handlers.mcp_handler import mcp_discover
+
     mcp_discover()
 
 
@@ -1052,7 +1075,11 @@ def main() -> None:
             prompt = " ".join(sys.argv[1:])
 
             global context_provider, _current_model
-            config_manager, context_provider, _current_model = initialize_context()
+            from .cli_handlers.init import initialize_context
+
+            config_manager, context_provider, _current_model = initialize_context(
+                with_context=False
+            )
             print_banner(_current_model)
 
             sys.exit(

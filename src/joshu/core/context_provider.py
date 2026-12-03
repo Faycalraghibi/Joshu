@@ -113,7 +113,10 @@ class ContextProvider:
             self.attention_enabled = False
 
         # Session ID for grouping related conversations
-        # Always create a NEW session when interactive mode starts (don't resume old sessions)
+        # Always create a NEW session when interactive mode starts (don't resume old sessions).
+        # Deferred from disk until a message is actually stored so empty CLI runs
+        # don't rewrite context_sessions.json.
+        self._session_persisted = False
         self.session_id = self._create_new_session_id()
 
         # Store session metadata
@@ -131,9 +134,6 @@ class ContextProvider:
         self.project_system_prompt: str = load_project_system_prompt()
         if self.project_system_prompt:
             logger.info("Loaded project-level system prompt from joshu.md")
-
-        # Load existing conversation history from storage
-        self._load_conversation_history()
 
     def _load_conversation_history(self) -> None:
         """Load conversation history from storage backend."""
@@ -160,32 +160,30 @@ class ContextProvider:
 
     def _create_new_session_id(self) -> str:
         """
-        Create a new session ID (always creates new, doesn't resume old sessions).
-
-        Session IDs help group related conversations together.
-        Each time interactive mode starts, a new session is created.
+        Create a new in-memory session ID (persisted to context_sessions.json on first message).
 
         Returns:
             Session ID string (UUID format)
         """
         new_session_id = str(uuid.uuid4())
-
-        # Load existing sessions to append this new one
-        sessions = self._load_all_sessions()
-
-        # Add new session
-        sessions[new_session_id] = {
-            "id": new_session_id,
-            "start_time": datetime.now().isoformat(),
-            "end_time": None,
-            "active": True,
-        }
-
-        # Save all sessions
-        self._save_all_sessions(sessions)
-
+        self._session_persisted = False
         logger.debug(f"Started new session: {new_session_id[:8]}...")
         return new_session_id
+
+    def _ensure_session_persisted(self) -> None:
+        """Write the current session into context_sessions.json once it has content."""
+        if self._session_persisted:
+            return
+        sessions = self._load_all_sessions()
+        if self.session_id not in sessions:
+            sessions[self.session_id] = {
+                "id": self.session_id,
+                "start_time": self.session_metadata.get("start_time", datetime.now().isoformat()),
+                "end_time": None,
+                "active": True,
+            }
+            self._save_all_sessions(sessions)
+        self._session_persisted = True
 
     def _get_sessions_file(self) -> Path:
         """Get the path to the sessions metadata file."""
@@ -220,6 +218,13 @@ class ContextProvider:
             List of session dictionaries with id, start_time, end_time, active status
         """
         sessions = self._load_all_sessions()
+        if self.session_id and self.session_id not in sessions and not self._session_persisted:
+            sessions[self.session_id] = {
+                "id": self.session_id,
+                "start_time": self.session_metadata.get("start_time", "Unknown"),
+                "end_time": None,
+                "active": True,
+            }
         result = []
         for session_id, metadata in sessions.items():
             result.append(
@@ -369,6 +374,9 @@ class ContextProvider:
             metadata = {}
         if "session_id" not in metadata:
             metadata["session_id"] = self.session_id
+
+        # Persist session metadata lazily on first message
+        self._ensure_session_persisted()
 
         # Add to conversation context with metadata
         self.conversation_context.add(role, content, timestamp=timestamp, metadata=metadata)
