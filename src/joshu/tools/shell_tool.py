@@ -263,12 +263,12 @@ def _command_line(command: str, cwd: Optional[str]) -> Tuple[Union[str, List[str
     return _sandboxed(command, cwd), True
 
 
+_ANSI_ESCAPE = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
+
+
 def strip_ansi_codes(text: str) -> str:
     """Remove ANSI escape codes from text."""
-    import re
-
-    ansi_escape = re.compile(r"\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-    return ansi_escape.sub("", text)
+    return _ANSI_ESCAPE.sub("", text)
 
 
 def _default_cwd(cwd: Optional[str]) -> Optional[str]:
@@ -668,10 +668,12 @@ def read_process_output(info: ProcessInfo, new_only: bool = True, limit: int = 2
     """Output written by a background process (since the last read when new_only)."""
     if info.log_path is None or not info.log_path.is_file():
         return ""
-    data = info.log_path.read_bytes()
     start = info.read_offset if new_only else 0
-    chunk = data[start:]
-    info.read_offset = len(data)
+    with open(info.log_path, "rb") as log:
+        if start:
+            log.seek(start)
+        chunk = log.read()
+        info.read_offset = log.tell()
     text = strip_ansi_codes(chunk.decode("utf-8", errors="replace"))
     if len(text) > limit:
         text = "[... earlier output omitted]\n" + text[-limit:]
@@ -896,7 +898,10 @@ def wait_for_output(
     started = time.monotonic()
     while True:
         if pattern is not None and info.log_path is not None and info.log_path.is_file():
-            new = info.log_path.read_bytes()[info.read_offset :]
+            with open(info.log_path, "rb") as log:
+                if info.read_offset:
+                    log.seek(info.read_offset)
+                new = log.read()
             text = strip_ansi_codes(new.decode("utf-8", errors="replace"))
             if pattern.search(text):
                 return time.monotonic() - started, True

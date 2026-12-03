@@ -21,15 +21,17 @@ file and a non-zero exit means problems (the command's output is reported):
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -173,11 +175,22 @@ def _check_python(path: Path) -> Optional[str]:
     )
 
 
-def _ruff_command() -> Optional[List[str]]:
-    if importlib.util.find_spec("ruff") is not None:
-        return [sys.executable, "-m", "ruff"]
+@functools.lru_cache(maxsize=1)
+def _find_ruff() -> Optional[Tuple[str, ...]]:
+    sibling = Path(sys.executable).parent / ("ruff.exe" if os.name == "nt" else "ruff")
+    if sibling.is_file():
+        return (str(sibling),)
     executable = shutil.which("ruff")
-    return [executable] if executable else None
+    if executable:
+        return (executable,)
+    if importlib.util.find_spec("ruff") is not None:
+        return (sys.executable, "-m", "ruff")
+    return None
+
+
+def _ruff_command() -> Optional[List[str]]:
+    found = _find_ruff()
+    return list(found) if found is not None else None
 
 
 def _check_json(path: Path) -> Optional[str]:
@@ -213,8 +226,13 @@ def _check_toml(path: Path) -> Optional[str]:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _node_executable() -> Optional[str]:
+    return shutil.which("node")
+
+
 def _check_javascript(path: Path) -> Optional[str]:
-    node = shutil.which("node")
+    node = _node_executable()
     if node is None:
         return None
     return _run([node, "--check", str(path)], cwd=path.parent)

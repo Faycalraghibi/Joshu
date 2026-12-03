@@ -64,7 +64,7 @@ LANGUAGES: Dict[str, Tuple[Dict[str, str], List[List[str]]]] = {
 STARTUP_TIMEOUT = 20.0
 REQUEST_TIMEOUT = 15.0
 DIAGNOSTICS_TIMEOUT = 8.0  # wait for errors after an edit
-DIAGNOSTICS_SETTLE = 0.6  # servers may publish more than once; wait for quiet
+DIAGNOSTICS_SETTLE = 0.15  # servers may publish more than once; wait for quiet
 SEVERITY = {1: "error", 2: "warning", 3: "info", 4: "hint"}
 
 
@@ -348,11 +348,16 @@ class LSPClient:
             while True:
                 published = self._diagnostics_at.get(uri)
                 now = time.monotonic()
-                if published is not None and now - published >= DIAGNOSTICS_SETTLE:
+                if published is not None:
+                    settle_left = DIAGNOSTICS_SETTLE - (now - published)
+                    if settle_left <= 0:
+                        break
+                    wait_for = min(settle_left, deadline - now)
+                else:
+                    wait_for = deadline - now
+                if now >= deadline or not self._alive or wait_for <= 0:
                     break
-                if now >= deadline or not self._alive:
-                    break
-                self._cond.wait(min(0.1, deadline - now))
+                self._cond.wait(wait_for)
             raw = list(self._diagnostics.get(uri, []))
         result = []
         for item in raw:
