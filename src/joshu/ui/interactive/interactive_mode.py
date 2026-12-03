@@ -1,5 +1,6 @@
 """Main interactive mode implementation."""
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -52,6 +53,7 @@ WARM_UP_MODULES = (
 def warm_up_in_background() -> None:
     """Import what the first request needs while the user types it."""
     import importlib
+    import ssl
     import threading
 
     def warm_up() -> None:
@@ -60,6 +62,10 @@ def warm_up_in_background() -> None:
                 importlib.import_module(name)
             except Exception:  # only a head start: the request imports it anyway
                 pass
+        try:
+            ssl.create_default_context()
+        except Exception:
+            pass
 
     threading.Thread(target=warm_up, name="joshu-warm-up", daemon=True).start()
 
@@ -146,7 +152,12 @@ class InteractiveMode:
         try:
             from joshu.core.custom_commands import discover_commands
             from joshu.core.skills import discover_skills
-            from joshu.mcp.extras import list_prompts
+
+            mcp_prompts = []
+            if "joshu.mcp.registry" in sys.modules:
+                from joshu.mcp.extras import list_prompts
+
+                mcp_prompts = list_prompts()
 
             custom = (
                 [
@@ -155,7 +166,7 @@ class InteractiveMode:
                 ]
                 + [
                     (f"/{p.command}", f"MCP prompt: {p.description}".strip(": "))
-                    for p in list_prompts()
+                    for p in mcp_prompts
                 ]
                 + [
                     (f"/{name}", f"skill: {skill.description}")
