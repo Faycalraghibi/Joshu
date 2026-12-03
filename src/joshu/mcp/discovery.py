@@ -7,7 +7,9 @@ with the Joshu tool registry.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 from typing import Any, Dict, List, Optional, Set
 
 from joshu.mcp.exceptions import MCPToolExecutionError
@@ -16,6 +18,7 @@ from joshu.mcp.registry import MCPServerRegistry, get_mcp_registry
 from joshu.mcp.schemas import (
     MCPPromptDefinition,
     MCPResourceDefinition,
+    MCPServerConfig,
     MCPToolDefinition,
 )
 from joshu.mcp.security import (
@@ -28,6 +31,27 @@ from joshu.mcp.security import (
 )
 
 logger = logging.getLogger(__name__)
+
+_UNRESOLVED_ENV_VAR = re.compile(r"\$\{([^}]+)\}")
+
+
+def _unresolved_env_vars(server_config: MCPServerConfig) -> List[str]:
+    """Return names of any unresolved `${VAR}` placeholders in a server config."""
+    values: List[str] = []
+    if server_config.command:
+        values.append(server_config.command)
+    if server_config.url:
+        values.append(server_config.url)
+    values.extend(a for a in server_config.args if isinstance(a, str))
+    values.extend(v for v in server_config.env.values() if isinstance(v, str))
+
+    missing: List[str] = []
+    for value in values:
+        for match in _UNRESOLVED_ENV_VAR.finditer(value):
+            var_name = match.group(1)
+            if var_name not in missing:
+                missing.append(var_name)
+    return missing
 
 
 class DiscoveredMCPTool:
@@ -148,6 +172,50 @@ class DiscoveredMCPTool:
         }
 
 
+async def _discover_server_tools(
+    server_config: MCPServerConfig,
+    registry: MCPServerRegistry,
+    connect_if_needed: bool,
+) -> List[DiscoveredMCPTool]:
+    """Connect (if needed) and discover allowed, valid tools from one MCP server."""
+    if connect_if_needed and not registry.is_connected(server_config.name):
+        try:
+            await registry.connect_server(server_config.name)
+        except Exception as e:
+            logger.error(f"Failed to connect to {server_config.name}: {e}")
+            return []
+
+    transport = registry.get_transport(server_config.name)
+    if not transport:
+        logger.warning(f"No transport for {server_config.name}")
+        return []
+
+    discovered: List[DiscoveredMCPTool] = []
+    try:
+        server_tools = await transport.list_tools()
+
+        for tool_def in server_tools:
+            if not is_tool_allowed(
+                tool_def.name,
+                server_config.include_tools,
+                server_config.exclude_tools,
+            ):
+                logger.debug(f"Tool '{tool_def.name}' filtered out by config")
+                continue
+
+            if not validate_tool_definition(tool_def):
+                logger.warning(f"Invalid tool definition: {tool_def.name}")
+                continue
+
+            discovered.append(DiscoveredMCPTool(tool_def, registry))
+
+        logger.info(f"Discovered {len(server_tools)} tools from {server_config.name}")
+    except Exception as e:
+        logger.error(f"Failed to discover tools from {server_config.name}: {e}")
+
+    return discovered
+
+
 async def discover_mcp_tools(
     registry: Optional[MCPServerRegistry] = None,
     connect_if_needed: bool = True,
@@ -167,53 +235,36 @@ async def discover_mcp_tools(
     if registry is None:
         registry = get_mcp_registry()
 
-    tools: List[DiscoveredMCPTool] = []
-
+    eligible: List[MCPServerConfig] = []
     for server_config in registry.list_servers():
         if servers is not None and server_config.name not in servers:
             continue
         if not server_config.enabled:
             logger.debug(f"Skipping disabled server: {server_config.name}")
             continue
-
-        if connect_if_needed and not registry.is_connected(server_config.name):
-            try:
-                await registry.connect_server(server_config.name)
-            except Exception as e:
-                logger.error(f"Failed to connect to {server_config.name}: {e}")
-                continue
-
-        transport = registry.get_transport(server_config.name)
-        if not transport:
-            logger.warning(f"No transport for {server_config.name}")
+        missing_vars = _unresolved_env_vars(server_config)
+        if missing_vars:
+            logger.info(
+                f"Skipping MCP server '{server_config.name}': unresolved environment variable(s): "
+                f"{', '.join(missing_vars)}"
+            )
             continue
+        eligible.append(server_config)
 
-        try:
-            server_tools = await transport.list_tools()
+    if not eligible:
+        return []
 
-            for tool_def in server_tools:
-                # Apply include/exclude filters
-                if not is_tool_allowed(
-                    tool_def.name,
-                    server_config.include_tools,
-                    server_config.exclude_tools,
-                ):
-                    logger.debug(f"Tool '{tool_def.name}' filtered out by config")
-                    continue
+    results = await asyncio.gather(
+        *(_discover_server_tools(sc, registry, connect_if_needed) for sc in eligible),
+        return_exceptions=True,
+    )
 
-                # Validate
-                if not validate_tool_definition(tool_def):
-                    logger.warning(f"Invalid tool definition: {tool_def.name}")
-                    continue
-
-                # Create wrapper
-                wrapper = DiscoveredMCPTool(tool_def, registry)
-                tools.append(wrapper)
-
-            logger.info(f"Discovered {len(server_tools)} tools from {server_config.name}")
-
-        except Exception as e:
-            logger.error(f"Failed to discover tools from {server_config.name}: {e}")
+    tools: List[DiscoveredMCPTool] = []
+    for server_config, result in zip(eligible, results):
+        if isinstance(result, BaseException):
+            logger.error(f"Failed to discover tools from {server_config.name}: {result}")
+            continue
+        tools.extend(result)
 
     return tools
 

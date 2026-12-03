@@ -5,18 +5,34 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict, List, Optional, Sequence
 
-import typer
-from rich.console import Console
+
+def _is_version_fast_path(argv: Optional[List[str]] = None) -> bool:
+    """Return True when invoked directly as `joshu --version` or `joshu -v`."""
+    args = sys.argv if argv is None else argv
+    if len(args) != 2 or args[1] not in ("--version", "-v"):
+        return False
+    prog = args[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return prog in ("joshu", "joshu.exe", "cli.py", "__main__.py")
+
+
+if _is_version_fast_path():
+    from joshu import __version__
+
+    print(f"Joshu v{__version__}")
+    sys.exit(0)
+
+import typer  # noqa: E402
+from rich.console import Console  # noqa: E402
 
 # Import modular handlers
-from .cli_handlers.commands import (
+from .cli_handlers.commands import (  # noqa: E402
     handle_commands_list,
     handle_config,
     handle_examples,
     handle_history,
 )
-from .cli_handlers.init import initialize_context, setup_logging
-from .cli_handlers.mcp_handler import (
+from .cli_handlers.init import initialize_context, setup_logging  # noqa: E402
+from .cli_handlers.mcp_handler import (  # noqa: E402
     mcp_add,
     mcp_connect,
     mcp_disconnect,
@@ -25,8 +41,8 @@ from .cli_handlers.mcp_handler import (
     mcp_remove,
     mcp_status,
 )
-from .cli_handlers.search_handler import handle_search_command
-from .display import print_banner
+from .cli_handlers.search_handler import handle_search_command  # noqa: E402
+from .display import print_banner  # noqa: E402
 
 
 def start_interactive_mode(*args: Any, **kwargs: Any) -> Any:
