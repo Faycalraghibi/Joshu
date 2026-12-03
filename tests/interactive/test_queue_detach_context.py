@@ -107,6 +107,15 @@ def test_detachable_run_finishes_like_a_normal_one(tmp_path):
     assert "timed out" in timed["error"]
 
 
+def test_run_detachable_is_event_driven_without_polling_sleep(monkeypatch):
+    def fail_sleep(_seconds):
+        raise AssertionError("run_detachable should wait on an Event, not poll with time.sleep")
+
+    monkeypatch.setattr(shell_tool.time, "sleep", fail_sleep)
+    result = shell_tool.run_detachable("echo hi", timeout=10)
+    assert result["success"] and "hi" in result["stdout"]
+
+
 # --------------------------------------------------------------- context
 
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from joshu.core.tool_registry import register_tool
 from joshu.tools.filesystem_tools import get_workspace_root, resolve_path
@@ -40,19 +40,28 @@ def locate_symbol(text: str, symbol: str, line: Optional[int]) -> Optional[Tuple
     return None
 
 
-def _label(path: Path) -> str:
+def _label(path: Path, root: Optional[Path] = None) -> str:
     try:
-        return str(path.relative_to(get_workspace_root().resolve()))
+        return str(path.relative_to(root or get_workspace_root().resolve()))
     except ValueError:
         return str(path)
 
 
-def _source_line(path: Path, line: int) -> str:
-    try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        return lines[line - 1].strip()[:160] if 0 < line <= len(lines) else ""
-    except OSError:
+def _source_line(
+    path: Path, line: int, cache: Optional[Dict[Path, Optional[List[str]]]] = None
+) -> str:
+    if cache is not None and path in cache:
+        lines = cache[path]
+    else:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = None
+        if cache is not None:
+            cache[path] = lines
+    if not lines:
         return ""
+    return lines[line - 1].strip()[:160] if 0 < line <= len(lines) else ""
 
 
 @register_tool(
@@ -126,8 +135,10 @@ def code_nav_tool(
     except (LSPError, OSError) as e:
         return {"success": False, "error": f"Language server error: {e}"}
 
+    root = get_workspace_root().resolve()
+    line_cache: Dict[Path, Optional[List[str]]] = {}
     results = [
-        f"{_label(loc.path)}:{loc.line}:{loc.column}: {_source_line(loc.path, loc.line)}"
+        f"{_label(loc.path, root)}:{loc.line}:{loc.column}: {_source_line(loc.path, loc.line, line_cache)}"
         for loc in locations[:MAX_LOCATIONS]
     ]
     response: Dict[str, Any] = {"success": True, "action": action, "results": results}
