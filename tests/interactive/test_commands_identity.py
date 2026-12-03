@@ -9,7 +9,7 @@ from rich.console import Console
 
 from joshu.ui import display
 from joshu.ui.interactive.command_registry import COMMANDS, GROUPS, find_command
-from joshu.ui.interactive.commands_extra import _latest_todos, conversation_markdown
+from joshu.ui.interactive.commands_session import _latest_todos, conversation_markdown
 from joshu.ui.theme import MASCOT, THEMES, current_theme
 
 pytest.importorskip("prompt_toolkit")
