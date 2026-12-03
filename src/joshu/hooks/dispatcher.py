@@ -710,6 +710,11 @@ def configure_hooks_from_settings(settings: Dict[str, Any]) -> List[str]:
             problems += _register_hooks(dispatcher, hooks, f"plugin {name}: hooks")
     except Exception as e:  # a broken plugin must not stop the configured hooks
         problems.append(f"plugins: {e}")
+    from joshu.core.claude_compat import project_hooks
+
+    claude_hooks, claude_problems = project_hooks()
+    problems += claude_problems
+    problems += _register_hooks(dispatcher, claude_hooks, ".claude/settings.json: hooks")
 
     for problem in problems:
         logger.warning(f"Hook configuration: {problem}")

@@ -93,7 +93,12 @@ def skill_dirs(cwd: Optional[Path] = None) -> List[tuple]:
     repo = find_repo_root(cwd)
     if repo is not None and repo != cwd:
         roots.append(repo)
-    dirs = [(root / d, "project") for root in roots for d in PROJECT_DIRS]
+    from joshu.core.claude_compat import claude_project_files
+
+    project_dirs = list(PROJECT_DIRS)
+    if claude_project_files():
+        project_dirs.append(Path(".claude") / "skills")
+    dirs = [(root / d, "project") for root in roots for d in project_dirs]
     dirs.append((joshu_home() / "skills", "user"))
     from joshu.core.plugins import plugin_dirs
 
