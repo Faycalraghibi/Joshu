@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import fnmatch
 import logging
+import os
 import re
+import stat as stat_module
 import subprocess
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -601,6 +603,92 @@ def delete_file_tool(path: str) -> Dict[str, Any]:
 # =============================================================================
 
 
+# Noise directories pruned when glob walks outside a git repository
+_GLOB_PRUNE_DIRS = frozenset({".git", ".venv", ".joshuvenv", "node_modules", "__pycache__"})
+
+
+def _compile_glob(pattern: str, case_sensitive: bool = True) -> re.Pattern[str]:
+    """Translate a POSIX glob pattern (including `**`) into an anchored regex."""
+    pat = pattern.replace("\\", "/")
+    while pat.startswith("./"):
+        pat = pat[2:]
+    out: List[str] = [r"\A"]
+    i, n = 0, len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append(r"(?:[^/]+/)*")
+                    i += 3
+                    continue
+                if i > 0 and pat[i - 1] == "/" and i + 2 == n:
+                    out.append(r".*")
+                    i += 2
+                    continue
+                out.append(r".*")
+                i += 2
+                continue
+            out.append(r"[^/]*")
+            i += 1
+        elif ch == "?":
+            out.append(r"[^/]")
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < n and pat[j] in ("!", "^"):
+                j += 1
+            if j < n and pat[j] == "]":
+                j += 1
+            while j < n and pat[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(r"\[")
+                i += 1
+            else:
+                stuff = pat[i + 1 : j].replace("\\", r"\\")
+                if stuff.startswith("!"):
+                    stuff = "^" + stuff[1:]
+                out.append(f"[{stuff}]")
+                i = j + 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append(r"\Z")
+    flags = 0 if case_sensitive else re.IGNORECASE
+    return re.compile("".join(out), flags)
+
+
+def _git_ls_files(root: Path) -> Optional[List[str]]:
+    """Tracked and untracked non-ignored files under `root`, or None outside a git repo."""
+    try:
+        result = subprocess.run(
+            ["git", "ls-files", "-co", "--exclude-standard", "-z"],
+            capture_output=True,
+            cwd=root,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+    if result.returncode != 0:
+        return None
+    return [name for name in result.stdout.decode("utf-8", "replace").split("\0") if name]
+
+
+def _walk_files(root: Path, pattern: str) -> List[str]:
+    """Relative POSIX file paths under `root`, pruning common noise directories."""
+    pattern_parts = set(pattern.replace("\\", "/").split("/"))
+    prune = _GLOB_PRUNE_DIRS - pattern_parts
+    results: List[str] = []
+    root_str = str(root)
+    for dirpath, dirnames, filenames in os.walk(root_str):
+        dirnames[:] = [d for d in dirnames if d not in prune]
+        rel_dir = os.path.relpath(dirpath, root_str)
+        prefix = "" if rel_dir == "." else rel_dir.replace("\\", "/") + "/"
+        for name in filenames:
+            results.append(prefix + name)
+    return results
+
+
 @register_tool(
     name="glob",
     description="Find files by glob pattern (e.g. '**/*.py'), newest first.",
@@ -659,28 +747,38 @@ def glob_tool(
         if not resolved.exists():
             return {"success": False, "error": f"Directory not found: {path}"}
 
-        matches = []
-        files = [match for match in resolved.glob(pattern) if match.is_file()]
-        ignored = gitignored(files) if respect_gitignore else set()
-        for match in files:
-            if match in ignored:
-                continue
+        matcher = _compile_glob(pattern, case_sensitive=case_sensitive)
+        candidates = _git_ls_files(resolved) if respect_gitignore else None
+        if candidates is None:
+            candidates = _walk_files(resolved, pattern)
 
-            stat = match.stat()
-            matches.append(
-                {
-                    "path": str(match.relative_to(get_workspace_root())),
-                    "size": stat.st_size,
-                    "modified_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-                }
-            )
+        workspace_root = get_workspace_root()
+        scored: List[tuple[float, int, str]] = []
+        for rel in candidates:
+            if not matcher.match(rel):
+                continue
+            match = resolved / rel
+            try:
+                st = match.stat()
+            except OSError:
+                continue
+            if not stat_module.S_ISREG(st.st_mode):
+                continue
+            scored.append((st.st_mtime, st.st_size, str(match.relative_to(workspace_root))))
 
         # Sort by modification time (newest first)
-        matches.sort(key=lambda x: x["modified_at"], reverse=True)
+        scored.sort(key=lambda item: item[0], reverse=True)
 
         # Limit results
-        truncated = len(matches) > max_results
-        matches = matches[:max_results]
+        truncated = len(scored) > max_results
+        matches = [
+            {
+                "path": rel_path,
+                "size": size,
+                "modified_at": datetime.fromtimestamp(mtime).isoformat(),
+            }
+            for mtime, size, rel_path in scored[:max_results]
+        ]
 
         return {
             "success": True,

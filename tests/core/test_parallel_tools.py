@@ -88,6 +88,40 @@ def test_mixed_batches_run_one_by_one(workspace):
     assert (workspace / "a.txt").read_text(encoding="utf-8") == "text of a"
 
 
+def test_mixed_turn_batches_contiguous_parallel_reads(workspace):
+    record = []
+    client = FakeClient(
+        [
+            turn_with(
+                ("read_file", '{"path": "a.txt"}'),
+                ("read_file", '{"path": "b.txt"}'),
+                ("read_file", '{"path": "c.txt"}'),
+                ("replace", '{"path": "a.txt", "old_string": "content", "new_string": "text"}'),
+            ),
+            text("done"),
+        ]
+    )
+    agent = make_agent(client, mode=PermissionMode.ACCEPT_EDITS)
+    started = time.monotonic()
+    with patch.object(Agent, "_invoke", staticmethod(slow_invoke(record))):
+        agent.run("read three then edit")
+    elapsed = time.monotonic() - started
+
+    assert len(record) == 4
+    read_threads = {thread for thread, _ in record[:3]}
+    assert len(read_threads) > 1  # the three contiguous reads overlapped
+    assert record[3][1] - max(t for _, t in record[:3]) >= 0.25  # edit waited for reads
+    assert elapsed < 1.1  # ~0.6s (parallel reads + edit) instead of ~1.2s sequential
+    assert (workspace / "a.txt").read_text(encoding="utf-8") == "text of a"
+
+
+def test_code_nav_is_parallel_safe(workspace):
+    agent = make_agent(FakeClient([]))
+    assert agent._parallel_safe(
+        ToolCall("1", "code_nav", '{"action": "hover", "path": "a.txt", "line": 1, "column": 1}')
+    )
+
+
 def test_protected_reads_are_not_parallel(workspace):
     (workspace / ".env").write_text("X=1", encoding="utf-8")
     agent = make_agent(FakeClient([]))

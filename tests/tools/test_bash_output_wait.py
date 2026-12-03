@@ -55,3 +55,28 @@ def test_without_waiting_it_returns_at_once(tmp_path):
         assert "waited_seconds" not in result and result["status"] == "running"
     finally:
         shell_tool.stop_background_process(process_id)
+
+
+def test_read_process_output_seeks_instead_of_reading_whole_file(tmp_path, monkeypatch):
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    log = tmp_path / "bg.log"
+    log.write_bytes(b"first line\n\x1b[32msecond line\x1b[0m\n")
+    info = shell_tool.ProcessInfo(
+        process_id="test1",
+        command="echo",
+        pid=1234,
+        started_at="now",
+        process=MagicMock(),
+        log_path=log,
+        read_offset=len(b"first line\n"),
+    )
+
+    def fail_read_bytes(self):
+        raise AssertionError("read_process_output should seek, not read_bytes() from 0")
+
+    monkeypatch.setattr(Path, "read_bytes", fail_read_bytes)
+    text = shell_tool.read_process_output(info, new_only=True)
+    assert text == "second line\n"
+    assert info.read_offset == log.stat().st_size
