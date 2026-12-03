@@ -10,19 +10,29 @@ Definitions live in `.joshu/agents/` in the project and `~/.joshu/agents/`
     tools: read_file, glob, search_file_content    # optional; default read-only set
     model: openai/gpt-4.1                          # optional; default: the main model
     max_turns: 15                                  # optional
+    permission_mode: accept_edits                  # optional (see below)
+    mcp_servers: [github]                          # optional: tools of these servers
+    hooks:                                         # optional: only for this agent
+      before_tool: [./scripts/check.sh]
     ---
     You are a careful code reviewer. ...           # the sub-agent's system prompt
 
 YAML/JSON agent definitions (joshu.agents format) are also accepted.
+
+`permission_mode` can always make an agent stricter than the main agent; a
+looser one (accept_edits with the main agent in default, ...) is honored only
+for definitions in ~/.joshu/agents or a trusted project. `hooks` from an
+untrusted project are ignored. Claude Code's names (permissionMode,
+acceptEdits, bypassPermissions, mcpServers) work too.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +41,16 @@ _NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
 _FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
 # Model names in joshu.agents definitions that mean "use the main agent's model"
 _INHERIT_MODELS = {"", "inherit", "default"}
+# permission_mode values, Claude Code's included
+_MODES = {
+    "default": "default",
+    "accept_edits": "accept_edits",
+    "acceptedits": "accept_edits",
+    "plan": "plan",
+    "auto": "auto",
+    "bypass": "bypass",
+    "bypasspermissions": "bypass",
+}
 
 
 @dataclass
@@ -44,6 +64,33 @@ class SubagentSpec:
     model: Optional[str] = None  # None: the main agent's model
     max_turns: Optional[int] = None
     path: Optional[Path] = None
+    permission_mode: Optional[str] = None  # None: the main agent's
+    hooks: Dict[str, Any] = field(default_factory=dict)  # a `hooks:` mapping
+    mcp_servers: List[str] = field(default_factory=list)
+
+    @property
+    def source(self) -> str:
+        """ "user" (~/.joshu/agents), "project" (.joshu/agents) or "plugin"."""
+        from joshu.core.sessions import joshu_home
+
+        if self.path is None:
+            return "plugin"
+        folder = self.path.resolve().parent
+        if folder == (joshu_home() / "agents").resolve():
+            return "user"
+        if folder.parts[-2:] == (".joshu", "agents"):
+            return "project"
+        return "plugin"
+
+    def trusted(self) -> bool:
+        """Whether its hooks may run: anything but an untrusted project's definition."""
+        if self.source != "project" or self.path is None:
+            return True
+        from joshu.core.config import _same_path, get_config_manager
+
+        project = self.path.resolve().parent.parent.parent
+        trusted = get_config_manager().get("trusted_projects") or []
+        return any(_same_path(str(p), project) for p in trusted)
 
 
 def agent_dirs(cwd: Optional[Path] = None) -> List[Path]:
@@ -86,16 +133,13 @@ def _load_markdown(path: Path) -> Optional[SubagentSpec]:
         logger.warning(f"Could not read agent {path}: {e}")
         return None
 
-    fields: Dict[str, str] = {}
+    fields: Dict[str, Any] = {}
     match = _FRONT_MATTER.match(text)
     if match:
-        for line in match.group(1).splitlines():
-            key, sep, value = line.partition(":")
-            if sep:
-                fields[key.strip()] = value.split(" #")[0].strip().strip("\"'")
+        fields = _front_matter(match.group(1))
         text = text[match.end() :]
 
-    name = fields.get("name") or path.stem
+    name = str(fields.get("name") or path.stem)
     if not _NAME_PATTERN.match(name):
         logger.warning(f"Skipping agent {path}: invalid name '{name}'")
         return None
@@ -108,24 +152,59 @@ def _load_markdown(path: Path) -> Optional[SubagentSpec]:
     tools = None
     if fields.get("tools"):
         # Claude Code names (Read, Bash, ...) work too
-        tools = [joshu_tool(t) for t in re.split(r"[,\s]+", fields["tools"]) if t.strip()]
-    model = fields.get("model") or None
+        tools = [joshu_tool(t) for t in _names(fields["tools"])]
+    model = str(fields.get("model") or "") or None
     if model and model.lower() in MODEL_ALIASES:
         model = None  # a Claude Code alias (sonnet, opus, ...): the main model
 
     max_turns = None
-    if fields.get("max_turns", "").isdigit():
+    if str(fields.get("max_turns", "")).isdigit():
         max_turns = int(fields["max_turns"]) or None
+
+    mode_text = str(fields.get("permission_mode") or fields.get("permissionMode") or "")
+    mode = _MODES.get(mode_text.strip().lower().replace("-", "_")) if mode_text else None
+    if mode_text and mode is None:
+        logger.warning(f"Agent {path}: unknown permission_mode '{mode_text}', ignored")
+    hooks = fields.get("hooks")
+    servers = fields.get("mcp_servers", fields.get("mcpServers"))
 
     return SubagentSpec(
         name=name,
-        description=fields.get("description") or f"The {name} sub-agent",
+        description=str(fields.get("description") or f"The {name} sub-agent"),
         system_prompt=text.strip(),
         tools=tools,
         model=model,
         max_turns=max_turns,
         path=path,
+        permission_mode=mode,
+        hooks=hooks if isinstance(hooks, dict) else {},
+        mcp_servers=_names(servers) if servers else [],
     )
+
+
+def _names(value: Any) -> List[str]:
+    """A list from a YAML list or a comma / space separated string."""
+    if isinstance(value, (list, tuple)):
+        return [str(v).strip() for v in value if str(v).strip()]
+    return [t for t in re.split(r"[,\s]+", str(value)) if t.strip()]
+
+
+def _front_matter(block: str) -> Dict[str, Any]:
+    """YAML front matter; simple `key: value` lines when it isn't valid YAML."""
+    import yaml
+
+    try:
+        data = yaml.safe_load(block)
+        if isinstance(data, dict):
+            return {str(k): v for k, v in data.items()}
+    except yaml.YAMLError:
+        pass
+    fields: Dict[str, Any] = {}
+    for line in block.splitlines():
+        key, sep, value = line.partition(":")
+        if sep:
+            fields[key.strip()] = value.split(" #")[0].strip().strip("\"'")
+    return fields
 
 
 def _load_definitions(path: Path) -> List[SubagentSpec]:
