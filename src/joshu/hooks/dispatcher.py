@@ -53,6 +53,10 @@ class RegisteredHook:
     # "block": a hook that crashes, times out or exits with a code other than
     # 0 or 2 blocks the action (default "allow": it's ignored)
     on_failure: str = "allow"
+    # An "http" hook: the payload is POSTed here; the response body is read
+    # like a command hook's stdout (headers: ${VAR} expanded)
+    url: Optional[str] = None
+    headers: Dict[str, str] = field(default_factory=dict)
 
 
 class HookDispatcher:
@@ -152,6 +156,28 @@ class HookDispatcher:
         )
         self._hooks.setdefault(event, []).append(hook)
         logger.info(f"Registered hook for {event.value}: {command}")
+
+    def register_http_hook(
+        self,
+        event: HookEvent,
+        url: str,
+        headers: Optional[Dict[str, str]] = None,
+        timeout: Optional[int] = None,
+        matcher: Optional[str] = None,
+        on_failure: str = "allow",
+    ) -> None:
+        """Register a URL the payload is POSTed to as a hook."""
+        hook = RegisteredHook(
+            event=event,
+            script_path=Path(url),
+            url=url,
+            headers=dict(headers or {}),
+            timeout=timeout,
+            matcher=matcher,
+            on_failure=on_failure,
+        )
+        self._hooks.setdefault(event, []).append(hook)
+        logger.info(f"Registered HTTP hook for {event.value}: {url}")
 
     def register_prompt_hook(
         self,
@@ -330,6 +356,8 @@ class HookDispatcher:
                 from joshu.hooks.prompt_hooks import run_prompt_hook
 
                 return run_prompt_hook(hook.prompt, payload_json, hook.timeout)
+            if hook.url is not None:
+                return self._execute_http(hook, payload, payload_json)
 
             if hook.command:
                 argv: Any = hook.command
@@ -406,10 +434,47 @@ class HookDispatcher:
                 error=str(e),
             )
 
+    def _execute_http(self, hook: RegisteredHook, payload: HookPayload, body: str) -> HookResult:
+        """POST the payload to an http hook; a 2xx JSON body is its answer."""
+        import httpx
+
+        from joshu.mcp.transports.http import expand_variables
+
+        headers = {k: expand_variables(str(v)) for k, v in hook.headers.items()}
+        headers.setdefault("Content-Type", "application/json")
+        try:
+            reply = httpx.post(
+                str(hook.url),
+                content=body.encode("utf-8"),
+                headers=headers,
+                timeout=hook.timeout or self._config.timeout,
+            )
+        except httpx.HTTPError as e:
+            logger.error(f"HTTP hook {hook.url} failed: {e}")
+            if hook.on_failure == "block":
+                return self._failed(hook, str(e) or type(e).__name__)
+            return HookResult(success=False, allowed=True, error=str(e))
+        if not reply.is_success:
+            logger.warning(f"HTTP hook {hook.url} answered {reply.status_code}")
+            if hook.on_failure == "block":
+                return self._failed(hook, f"HTTP {reply.status_code}")
+            return HookResult(success=False, allowed=True, error=f"HTTP {reply.status_code}")
+        response = None
+        text = reply.text.strip()
+        if text:
+            try:
+                data = json.loads(text)
+                if isinstance(data, dict):
+                    response = HookResponse.from_dict(data)
+            except json.JSONDecodeError:
+                if payload.event in CONTEXT_EVENTS:
+                    response = HookResponse(additional_context=text[:10000])
+        return HookResult(success=True, allowed=True, response=response)
+
     @staticmethod
     def _failed(hook: RegisteredHook, what: str) -> HookResult:
         """A failed hook with on_failure: block."""
-        name = hook.command or str(hook.script_path)
+        name = hook.command or hook.url or str(hook.script_path)
         return HookResult(
             success=False,
             allowed=False,
@@ -528,6 +593,30 @@ def dispatch_after_tool(
     return get_hook_dispatcher().dispatch(HookEvent.AFTER_TOOL, payload)
 
 
+def dispatch_after_tool_failure(
+    session_id: str, tool_name: str, arguments: Dict[str, Any], error: str
+) -> HookResult:
+    """Dispatch AFTER_TOOL_FAILURE: a tool call failed."""
+    payload = HookPayload(
+        event=HookEvent.AFTER_TOOL_FAILURE,
+        session_id=session_id,
+        data={"tool_name": tool_name, "arguments": arguments, "error": error},
+    )
+    return get_hook_dispatcher().dispatch(HookEvent.AFTER_TOOL_FAILURE, payload)
+
+
+def dispatch_permission_request(
+    session_id: str, tool_name: str, arguments: Dict[str, Any], reason: Optional[str]
+) -> HookResult:
+    """Dispatch PERMISSION_REQUEST: the user is about to be asked about a call."""
+    payload = HookPayload(
+        event=HookEvent.PERMISSION_REQUEST,
+        session_id=session_id,
+        data={"tool_name": tool_name, "arguments": arguments, "reason": reason or ""},
+    )
+    return get_hook_dispatcher().dispatch(HookEvent.PERMISSION_REQUEST, payload)
+
+
 def dispatch_stop(session_id: str, prompt: str, response: str, continues: int) -> HookResult:
     """Dispatch STOP: the agent is about to finish; blocking sends it back to work."""
     payload = HookPayload(
@@ -634,6 +723,28 @@ def _register_hooks(dispatcher: Any, settings: Dict[str, Any], where: str) -> Li
                     str(entry["prompt"]).strip(),
                     timeout=timeout if isinstance(timeout, int) and timeout > 0 else None,
                     matcher=str(entry["matcher"]) if entry.get("matcher") else None,
+                )
+            elif isinstance(entry, dict) and str(entry.get("url", "")).strip():
+                url = str(entry["url"]).strip()
+                timeout = entry.get("timeout")
+                on_failure = str(entry.get("on_failure", "allow")).strip().lower()
+                headers = entry.get("headers") or {}
+                if not url.lower().startswith(("http://", "https://")):
+                    problems.append(f"{where}.{event_name}: url must be http(s), not {url!r}")
+                    continue
+                if on_failure not in ("allow", "block") or not isinstance(headers, dict):
+                    problems.append(
+                        f"{where}.{event_name}: on_failure must be allow or block, "
+                        "headers a mapping"
+                    )
+                    continue
+                dispatcher.register_http_hook(
+                    event,
+                    url,
+                    headers={str(k): str(v) for k, v in headers.items()},
+                    timeout=timeout if isinstance(timeout, int) and timeout > 0 else None,
+                    matcher=str(entry["matcher"]) if entry.get("matcher") else None,
+                    on_failure=on_failure,
                 )
             elif isinstance(entry, dict) and str(entry.get("command", "")).strip():
                 timeout = entry.get("timeout")

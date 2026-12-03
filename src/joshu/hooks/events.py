@@ -41,6 +41,10 @@ class HookEvent(str, Enum):
     BEFORE_TOOL_SELECTION = "before_tool_selection"
     BEFORE_TOOL = "before_tool"
     AFTER_TOOL = "after_tool"
+    # A tool call failed (after after_tool); context from hooks goes to the model
+    AFTER_TOOL_FAILURE = "after_tool_failure"
+    # The user is about to be asked to approve a call; a hook can answer instead
+    PERMISSION_REQUEST = "permission_request"
 
     # Context management
     PRE_COMPRESS = "pre_compress"

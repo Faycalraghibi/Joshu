@@ -26,6 +26,8 @@ EVENT_NAMES = {
     "before_agent": "UserPromptSubmit",
     "before_tool": "PreToolUse",
     "after_tool": "PostToolUse",
+    "after_tool_failure": "PostToolUseFailure",
+    "permission_request": "PermissionRequest",
     "pre_compress": "PreCompact",
     "notification": "Notification",
     "stop": "Stop",
@@ -190,6 +192,16 @@ def read_hooks_data(data: Any, root: Path) -> Dict[str, List[Dict[str, Any]]]:
                         prompt_entry["matcher"] = str(group["matcher"])
                     hooks.setdefault(joshu_event, []).append(prompt_entry)
                     continue
+                if hook.get("type") == "http" and str(hook.get("url") or "").strip():
+                    http_entry: Dict[str, Any] = {"url": str(expand_root(hook["url"], root))}
+                    if isinstance(hook.get("headers"), dict):
+                        http_entry["headers"] = hook["headers"]
+                    if isinstance(hook.get("timeout"), int):
+                        http_entry["timeout"] = hook["timeout"]
+                    if group.get("matcher"):
+                        http_entry["matcher"] = str(group["matcher"])
+                    hooks.setdefault(joshu_event, []).append(http_entry)
+                    continue
                 if hook.get("type", "command") != "command":
                     continue
                 command = expand_root_in_command(str(hook.get("command") or ""), root).strip()
@@ -241,6 +253,17 @@ def response_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     updated = specific.get("updatedInput")
     if isinstance(updated, dict):
         out["updated_input"] = updated
+    # PermissionRequest: {"decision": {"behavior": "allow" | "deny", "message": ...}}
+    verdict = specific.get("decision") if isinstance(specific.get("decision"), dict) else {}
+    behavior = str(verdict.get("behavior") or "").lower()
+    if behavior == "allow":
+        out["permission"] = "allow"
+    elif behavior == "deny":
+        out["action"] = "block"
+        if verdict.get("message"):
+            out["message"] = str(verdict["message"])
+    if isinstance(verdict.get("updatedInput"), dict):
+        out["updated_input"] = verdict["updatedInput"]
     if decision in ("block", "deny") or data.get("continue") is False:
         out["action"] = "block"
         reason = (

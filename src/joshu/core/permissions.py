@@ -611,7 +611,18 @@ class PermissionManager:
             preview=build_preview(tool_name, arguments),
             warning=warning,
         )
-        from joshu.hooks.dispatcher import dispatch_notification
+        from joshu.hooks.dispatcher import (
+            dispatch_notification,
+            dispatch_permission_request,
+        )
+
+        # A permission_request hook can answer before the user is asked
+        hook = dispatch_permission_request("", tool_name, arguments, warning)
+        if hook.should_block:
+            message = (hook.response.message if hook.response else None) or "no reason given"
+            return PermissionDecision(False, f"Denied by a permission_request hook: {message}")
+        if hook.response is not None and hook.response.permission == "allow":
+            return PermissionDecision(True)
 
         dispatch_notification(
             "", f"Joshu needs your approval to run {tool_name}", {"tool_name": tool_name}
