@@ -105,3 +105,51 @@ def test_the_agent_reviews_with_its_model(workspace):
     assert agent.run("run the script").text == "It printed 42."
     assert '"exit_code": 0' in tool_messages(agent.messages)[0]["content"]
     assert "run the script" in client.requests[1][1]["content"]  # the review saw the request
+
+
+def test_auto_review_caches_identical_action_within_request(workspace):
+    command = f'"{sys.executable}" -c "print(1)"'
+    client = FakeClient(
+        [
+            call("run_shell_command", call_id="c1", command=command),
+            text('{"decision": "allow", "reason": "ok"}'),  # review for c1
+            call("run_shell_command", call_id="c2", command=command),
+            # No second review needed for identical c2 in the same request
+            text("ran twice"),
+            # Second request: cache is cleared, so it reviews again
+            call("run_shell_command", call_id="c3", command=command),
+            text('{"decision": "allow", "reason": "ok again"}'),
+            text("ran again"),
+        ]
+    )
+    agent = make_agent(client, mode=PermissionMode.AUTO)
+    assert agent.run("run script twice").text == "ran twice"
+    assert agent.run("run script again").text == "ran again"
+
+
+def test_parallel_auto_review_runs_concurrently(workspace, monkeypatch):
+    import threading
+
+    from joshu.core import auto_mode
+    from joshu.core.llm_client import AssistantTurn, ToolCall
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    reviewed = []
+
+    def concurrent_review(client, request, tool_name, arguments, cwd="", on_usage=None):
+        barrier.wait()  # only succeeds if both reviews execute concurrently
+        reviewed.append(arguments.get("url"))
+        return Review(True, "docs")
+
+    monkeypatch.setattr(auto_mode, "review_action", concurrent_review)
+    two_fetches = AssistantTurn(
+        tool_calls=[
+            ToolCall("c1", "web_fetch", '{"url": "https://example.com/a"}'),
+            ToolCall("c2", "web_fetch", '{"url": "https://example.com/b"}'),
+        ]
+    )
+    agent = make_agent(FakeClient([two_fetches, text("fetched both")]), mode=PermissionMode.AUTO)
+    agent._loaded_tools.add("web_fetch")
+    monkeypatch.setattr(agent, "_invoke", lambda spec, args, fmt: (True, f"body:{args.get('url')}"))
+    assert agent.run("fetch docs").text == "fetched both"
+    assert sorted(reviewed) == ["https://example.com/a", "https://example.com/b"]

@@ -88,9 +88,9 @@ DEFAULT_CONFIG = {
     # Model for prompt hooks ("" = the configured model)
     "hook_model": "",
     "verify_timeout": 300,
-    # Reasoning models' thinking: on (the model's default), off, or auto (skip
-    # it right after successful reads and searches, where it mostly costs time)
-    "thinking": "on",
+    # Reasoning models' thinking: auto (skip it right after successful reads and
+    # searches, where it mostly costs time), on (the model's default), or off
+    "thinking": "auto",
     # Send a broken final reply (a tool call written as text, a few words right
     # after a failed tool call) back to the model, up to twice per request
     "retry_broken_replies": True,
@@ -229,7 +229,7 @@ class JoshuConfig:
     job_approval_timeout: int = 1800
     hook_model: str = ""
     verify_timeout: int = 300
-    thinking: str = "on"
+    thinking: str = "auto"
     allow_bypass: bool = True
     a2a_allow_bypass: bool = False
     web_fetch_allow_private: bool = False

@@ -111,3 +111,69 @@ def test_auto_mode_skips_parsing_when_layout_or_file_count_exceeds_limits(tmp_pa
     monkeypatch.setattr(repo_map, "MAX_FILES", 10)
     assert build_repo_map(tmp_path, mode="auto") is None
     assert called == []
+
+
+def test_subagent_reuses_parent_repo_map_without_rebuilding(tmp_path, monkeypatch):
+    from joshu.core.agent import Agent
+    from joshu.core.permissions import PermissionManager, PermissionMode
+
+    write(tmp_path, {"shop.py": "def checkout(): ...\n"})
+    calls = []
+    real_build = repo_map.build_repo_map
+
+    def counting_build(*args, **kwargs):
+        calls.append(args)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(repo_map, "build_repo_map", counting_build)
+
+    class Client:
+        model = "fake"
+
+    parent = Agent(
+        client=Client(), permissions=PermissionManager(PermissionMode.DEFAULT), cwd=tmp_path
+    )
+    assert len(calls) == 1
+    sub = parent._make_subagent(PermissionManager(PermissionMode.PLAN), "research", 10)
+    assert len(calls) == 1  # reused from parent without rebuilding
+    assert "shop.py: checkout" in sub.messages[0]["content"]
+
+
+def test_git_branch_reads_head_without_spawning_git(tmp_path, monkeypatch):
+    import subprocess
+
+    from joshu.core.system_prompt import _git_branch
+
+    def fail_run(*args, **kwargs):
+        raise AssertionError("should not spawn git when .git/HEAD is readable or absent")
+
+    monkeypatch.setattr(subprocess, "run", fail_run)
+    # Non-git directory returns None without spawning git
+    assert _git_branch(tmp_path) is None
+
+    # Normal git directory with symbolic HEAD
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    (git_dir / "HEAD").write_text("ref: refs/heads/feature/fast\n", encoding="utf-8")
+    assert _git_branch(tmp_path) == "feature/fast"
+
+    # Detached HEAD
+    (git_dir / "HEAD").write_text("a" * 40 + "\n", encoding="utf-8")
+    assert _git_branch(tmp_path) == ""
+
+
+def test_worktrees_repo_root_skips_git_outside_repo_and_caches(tmp_path, monkeypatch):
+    import subprocess
+
+    from joshu.core import worktrees
+
+    worktrees._clear_repo_root_cache()
+    calls = []
+
+    def fail_run(*args, **kwargs):
+        calls.append(args)
+        raise AssertionError("should not spawn git outside a git repository")
+
+    monkeypatch.setattr(subprocess, "run", fail_run)
+    assert worktrees.repo_root(tmp_path) is None
+    assert calls == []
