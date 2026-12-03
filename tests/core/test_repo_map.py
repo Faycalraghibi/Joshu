@@ -92,3 +92,22 @@ def test_agent_puts_the_map_in_its_system_prompt(tmp_path):
     assert "shop.py: checkout" in prompt()
     get_config_manager().set("repo_map", "never")
     assert "Project map" not in prompt()
+
+
+def test_auto_mode_skips_parsing_when_layout_or_file_count_exceeds_limits(tmp_path, monkeypatch):
+    write(tmp_path, {f"pkg/mod{i}.py": f"def fn_{i}(): ...\n" for i in range(25)})
+    called = []
+
+    def tracking_defs(path):
+        called.append(path)
+        return ["fn"]
+
+    monkeypatch.setattr(repo_map, "definitions", tracking_defs)
+    # Bare layout alone exceeds max_chars=50 -> should bail before parsing any file
+    assert build_repo_map(tmp_path, mode="auto", max_chars=50) is None
+    assert called == []
+
+    # File count exceeds MAX_FILES -> should bail before parsing any file
+    monkeypatch.setattr(repo_map, "MAX_FILES", 10)
+    assert build_repo_map(tmp_path, mode="auto") is None
+    assert called == []

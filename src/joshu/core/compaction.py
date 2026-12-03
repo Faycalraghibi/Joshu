@@ -102,15 +102,25 @@ def compact_messages(
     instructions = SUMMARY_INSTRUCTIONS
     if focus.strip():
         instructions += f"\nThe user asked the summary to focus on: {focus.strip()}"
-    turn = client.complete(
-        [
-            {"role": "system", "content": instructions},
-            {"role": "user", "content": transcript},
-        ],
-        tools=None,
-        max_tokens=max_summary_tokens,
-        temperature=0.1,
-    )
+    summary_messages = [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": transcript},
+    ]
+    try:
+        turn = client.complete(
+            summary_messages,
+            tools=None,
+            max_tokens=max_summary_tokens,
+            temperature=0.1,
+            thinking=False,
+        )
+    except TypeError:  # a client without the thinking switch
+        turn = client.complete(
+            summary_messages,
+            tools=None,
+            max_tokens=max_summary_tokens,
+            temperature=0.1,
+        )
     if on_usage is not None and getattr(turn, "usage", None):
         on_usage(turn.usage)
     summary = turn.content.strip() or "(no summary produced)"

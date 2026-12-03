@@ -56,7 +56,7 @@ PATTERNS[".ts"] = PATTERNS[".tsx"] = PATTERNS[".jsx"] = PATTERNS[".mjs"] = PATTE
 _cache: Dict[Path, Tuple[float, int, List[str]]] = {}
 
 
-def project_files(root: Path) -> List[Path]:
+def project_files(root: Path, max_files: Optional[int] = None) -> List[Path]:
     """Files of the project, relative to root: git's view when it is a repository."""
     try:
         result = subprocess.run(
@@ -67,18 +67,25 @@ def project_files(root: Path) -> List[Path]:
             timeout=10,
         )
         if result.returncode == 0 and result.stdout.strip():
-            files = [Path(line) for line in result.stdout.splitlines() if line.strip()]
-            return sorted(f for f in files if not _skipped(f) and (root / f).is_file())
+            files = [
+                f
+                for line in result.stdout.splitlines()
+                if line.strip() and not _skipped(f := Path(line))
+            ]
+            if max_files is not None and len(files) > max_files:
+                return files
+            return sorted(f for f in files if (root / f).is_file())
     except (OSError, subprocess.SubprocessError):
         pass
     files = []
+    limit = max_files if max_files is not None else MAX_FILES * 4
     for directory, dirs, names in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
         for name in names:
             path = (Path(directory) / name).relative_to(root)
             if not _skipped(path):
                 files.append(path)
-        if len(files) > MAX_FILES * 4:
+        if len(files) > limit:
             break
     return sorted(files)
 
@@ -140,31 +147,53 @@ def build_repo_map(root: Path, mode: str = "auto", max_chars: int = MAX_CHARS) -
     """The map as a prompt section, or None (mode never, no files, or too big for auto)."""
     if mode == "never":
         return None
-    files = project_files(root)
+    files = project_files(root, max_files=MAX_FILES if mode == "auto" else None)
     if not files or (mode == "auto" and len(files) > MAX_FILES):
         return None
-    lines: List[str] = []
+
+    ordered = sorted(files, key=lambda f: (f.parent.as_posix(), f.name))
+    bare_lines: List[str] = []
+    entries: List[Tuple[str, Optional[Path]]] = []
     current_dir: Optional[Path] = None
     # Each directory once: its files together, the root first
-    for path in sorted(files, key=lambda f: (f.parent.as_posix(), f.name)):
+    for path in ordered:
         if path.parent != current_dir:
             current_dir = path.parent
             if str(current_dir) != ".":
-                lines.append(f"{current_dir.as_posix()}/")
+                dir_line = f"{current_dir.as_posix()}/"
+                bare_lines.append(dir_line)
+                entries.append((dir_line, None))
         indent = "  " if str(path.parent) != "." else ""
-        names = definitions(root / path)
-        lines.append(f"{indent}{path.name}" + (f": {', '.join(names)}" if names else ""))
+        file_line = f"{indent}{path.name}"
+        bare_lines.append(file_line)
+        entries.append((file_line, path))
+
+    bare_text = "\n".join(bare_lines)
+    if mode == "auto" and len(bare_text) > max_chars:
+        return None
+
+    lines: List[str] = []
+    total_chars = 0
+    overflowed = False
+    for prefix, path in entries:
+        if path is None:
+            line = prefix
+        else:
+            names = definitions(root / path)
+            line = prefix + (f": {', '.join(names)}" if names else "")
+        lines.append(line)
+        total_chars += len(line) + (1 if len(lines) > 1 else 0)
+        if mode == "auto" and total_chars > max_chars:
+            overflowed = True
+            break
+
+    if overflowed:
+        return f"Project map (files):\n{bare_text}"
+
     header = "Project map (files and their top-level definitions; read files for details):"
     text = "\n".join(lines)
     if len(text) > max_chars:
-        if mode == "auto":
-            # Without the definitions, the layout alone
-            text = "\n".join(line.split(": ", 1)[0] for line in lines)
-            header = "Project map (files):"
-        if len(text) > max_chars:
-            if mode == "auto":
-                return None
-            cut = text[:max_chars].rsplit("\n", 1)[0]
-            shown = cut.count("\n") + 1
-            text = cut + f"\n… {len(lines) - shown} more lines"
+        cut = text[:max_chars].rsplit("\n", 1)[0]
+        shown = cut.count("\n") + 1
+        text = cut + f"\n… {len(lines) - shown} more lines"
     return f"{header}\n{text}"
