@@ -14,13 +14,30 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 # Applying to the working tree one at a time (parallel sub-agents)
 _apply_lock = threading.Lock()
+_REPO_ROOT_TTL = 5.0
+_repo_root_cache: Dict[Path, Tuple[float, Path]] = {}
+_repo_root_lock = threading.Lock()
+
+
+def _clear_repo_root_cache() -> None:
+    with _repo_root_lock:
+        _repo_root_cache.clear()
+
+
+def _has_git_ancestor(cwd: Path) -> bool:
+    try:
+        current = cwd.resolve()
+    except OSError:
+        return False
+    return any((d / ".git").exists() for d in (current, *current.parents))
 
 
 class WorktreeError(Exception):
@@ -72,11 +89,27 @@ def _git(cwd: Path, *args: str, input: Optional[str] = None, check: bool = True)
 def repo_root(cwd: Path) -> Optional[Path]:
     """The repository's top level, or None outside a git repository with commits."""
     try:
-        top = _git(cwd, "rev-parse", "--show-toplevel").strip()
-        _git(cwd, "rev-parse", "--verify", "HEAD")
+        resolved = cwd.resolve()
+    except OSError:
+        return None
+    now = time.monotonic()
+    with _repo_root_lock:
+        cached = _repo_root_cache.get(resolved)
+        if cached is not None and now - cached[0] < _REPO_ROOT_TTL:
+            return cached[1]
+    if not _has_git_ancestor(resolved):
+        return None
+    try:
+        out = _git(resolved, "rev-parse", "--show-toplevel", "--verify", "HEAD")
     except WorktreeError:
         return None
-    return Path(top).resolve() if top else None
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if not lines:
+        return None
+    root = Path(lines[0]).resolve()
+    with _repo_root_lock:
+        _repo_root_cache[resolved] = (time.monotonic(), root)
+    return root
 
 
 def worktrees_dir() -> Path:
