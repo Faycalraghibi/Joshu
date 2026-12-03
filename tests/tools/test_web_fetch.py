@@ -355,5 +355,40 @@ class TestWebFetchTool:
         assert result["success"]
 
 
+def test_fetch_url_streams_and_aborts_when_body_exceeds_limit(monkeypatch):
+    import httpx
+
+    from joshu.tools import web_fetch
+
+    chunks_read = 0
+
+    class HugeStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal chunks_read
+            for _ in range(50):
+                chunks_read += 1
+                yield b"x" * 1024
+
+    def handler(request):
+        # No Content-Length header: must abort while streaming
+        return httpx.Response(200, headers={"content-type": "text/plain"}, stream=HugeStream())
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(web_fetch, "MAX_DOWNLOAD_BYTES", 4096)
+    monkeypatch.setattr(web_fetch, "_resolves_to_private", lambda _h: False)
+
+    real_client = httpx.Client
+
+    def client_with_mock(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(web_fetch.httpx, "Client", client_with_mock)
+    result = web_fetch.fetch_url("https://example.com/stream")
+    assert not result["success"]
+    assert "too large" in result["error"].lower()
+    assert chunks_read < 10  # stopped early instead of reading all 50 chunks
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
