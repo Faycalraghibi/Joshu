@@ -17,10 +17,11 @@ from joshu.hooks.dispatcher import (
 
 class FakeModel:
     def __init__(self, reply=None, error=None):
-        self.reply, self.error, self.seen = reply, error, []
+        self.reply, self.error, self.seen, self.kwargs = reply, error, [], []
 
     def complete(self, messages, **kwargs):
         self.seen.append(messages)
+        self.kwargs.append(kwargs)
         if self.error:
             raise self.error
         return AssistantTurn(content=self.reply)
@@ -86,3 +87,19 @@ def test_decision_parsing():
     }
     assert prompt_hooks.decision("no json") is None
     assert prompt_hooks.decision('{"other": 1}') is None
+
+
+def test_prompt_hook_disables_thinking_and_forwards_timeout(model):
+    prompt_hooks.run_prompt_hook("Check", "{}", timeout=15)
+    assert model.kwargs[0]["thinking"] is False
+    assert model.kwargs[0]["timeout"] == 15
+
+
+def test_hook_client_uses_single_retry(monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
+    prompt_hooks.reset()
+    try:
+        client = prompt_hooks._hook_client()
+        assert client._client.max_retries <= 1
+    finally:
+        prompt_hooks.reset()

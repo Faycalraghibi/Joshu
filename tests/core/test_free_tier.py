@@ -123,6 +123,21 @@ def test_fallback_accepts_named_models(monkeypatch):
     assert [c.model for c in client.clients][:2] == ["nvidia/big", "nvidia/small"]
 
 
+def test_fallback_caps_per_client_retries_for_prompt_failover(monkeypatch):
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-test")
+    config = get_config_manager()
+    config.set("provider", "nvidia")
+    config.set("model", "nvidia/big")
+    config.set("request_retries", 3)
+    config.set("models", {"small": {"provider": "nvidia", "model": "nvidia/small"}})
+    config.set("fallback_providers", ["small"])
+
+    client = create_chat_client()
+
+    assert isinstance(client, FallbackChatClient)
+    assert all(c._client.max_retries <= 1 for c in client.clients)
+
+
 # ----------------------------------------------------------------- checks
 
 

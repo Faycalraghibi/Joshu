@@ -516,6 +516,9 @@ class Agent:
         self.cwd = cwd or Path.cwd()
         self.session_id = session_id or uuid.uuid4().hex[:12]
         self.title: Optional[str] = None  # set by /rename (else the first request)
+        self._initial_title: str = ""  # first user request, preserved across compaction
+        self._tools_cache_key: Optional[tuple] = None
+        self._tools_cache: Optional[List[Dict[str, Any]]] = None
         self.created_at = datetime.now().isoformat(timespec="seconds")
         self.persist = persist and not is_subagent
         self.is_subagent = is_subagent
@@ -619,6 +622,8 @@ class Agent:
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode; the system prompt is updated to match."""
         self.permissions.mode = mode
+        self._tools_cache_key = None
+        self._tools_cache = None
         self.messages[0] = {"role": "system", "content": self._build_system_prompt()}
 
     def undo(self) -> Optional[Checkpoint]:
@@ -722,6 +727,9 @@ class Agent:
         self.team = None
         self.trace = []
         self._loaded_tools = set()
+        self._initial_title = ""
+        self._tools_cache_key = None
+        self._tools_cache = None
         self._broken_edits = {}
         self._verify_off = False
 
@@ -736,9 +744,25 @@ class Agent:
 
     def request_tools(self) -> List[Dict[str, Any]]:
         """The tool definitions sent with a request (trimmed, see joshu.core.tool_schema)."""
+        available = tuple(
+            spec.name for spec in self._registry.get_available_tools(enabled_only=True)
+        )
+        key = (
+            self.permissions.mode,
+            frozenset(self._loaded_tools),
+            tuple(sorted(self._local_tools)),
+            tuple(sorted(self.skills)),
+            available,
+            tuple(str(r) for r in self.permissions.rules.deny),
+        )
+        if self._tools_cache is not None and self._tools_cache_key == key:
+            return self._tools_cache
         from joshu.core.tool_schema import lean_definition
 
-        return [lean_definition(spec.to_openai_format()) for spec in self.tool_specs()]
+        built = [lean_definition(spec.to_openai_format()) for spec in self.tool_specs()]
+        self._tools_cache_key = key
+        self._tools_cache = built
+        return built
 
     def deferred_tools(self, specs: Optional[List[ToolSpec]] = None) -> List[ToolSpec]:
         """Tools whose definitions aren't sent until the model loads them."""
@@ -811,6 +835,7 @@ class Agent:
         self.session_id = session["id"]
         self.created_at = session.get("created_at", self.created_at)
         self.title = session.get("title") if session.get("renamed") else None
+        self._initial_title = str(session.get("title") or "")
         self.messages = [self.messages[0]] + list(session["messages"])
         for key, value in (session.get("usage") or {}).items():
             if key in self.usage:
@@ -852,6 +877,8 @@ class Agent:
             contexts.append(hook.context)
 
         self._request_count += 1
+        if not self._initial_title:
+            self._initial_title = " ".join(prompt.split())[:100]
         self._think_hard = bool(THINK_HARD.search(prompt))
         self._request_text = prompt
         self.checkpoints.begin(prompt, self._request_count)
@@ -959,7 +986,12 @@ class Agent:
                     told_still_running = True
                     self.messages.append(note_message(still_running_note(running)))
                     continue
-                if self.self_review and self._changed_this_request and not reviewed:
+                if (
+                    self.self_review
+                    and self._changed_this_request
+                    and not reviewed
+                    and self.last_verification != "passed"
+                ):
                     reviewed = True
                     self.messages.append(note_message(SELF_REVIEW_NOTE))
                     continue
@@ -1250,10 +1282,27 @@ class Agent:
         self.events.on_tool_start(call.name, arguments)
         # A deferred tool the model called directly stays offered from now on
         self._loaded_tools.add(call.name)
-        if call.name in EDIT_TOOLS or call.name == "run_shell_command":
+        if call.name in EDIT_TOOLS or (
+            call.name == "run_shell_command" and not self._is_read_only_shell(arguments)
+        ):
             self._changed_this_request = True
         if call.name == "run_shell_command" and arguments.get("background"):
             self._loaded_tools.update({"bash_output", "kill_bash"})
+
+    def _is_read_only_shell(self, arguments: Dict[str, Any]) -> bool:
+        """True when a shell call is a single read-only command inside the project."""
+        from joshu.core.permissions import is_read_only_command
+
+        root = (self.workspace or self.cwd).resolve()
+        cwd = root
+        if arguments.get("working_directory"):
+            try:
+                cwd = (root / str(arguments["working_directory"])).expanduser().resolve()
+            except (OSError, ValueError):
+                return False
+            if cwd != root and root not in cwd.parents:
+                return False
+        return is_read_only_command(str(arguments.get("command", "")), cwd, project=root)
 
     def _finish(self, prepared: "_Prepared", success: bool, output: str) -> str:
         """Everything after running a tool: checks, masking, truncation, hooks, display."""
@@ -1488,6 +1537,10 @@ class Agent:
         if count:
             self.messages = cleared
             self.events.on_context_cleared(count, freed)
+            remaining = estimate_tokens(self.messages)
+            if remaining < self.context_window * self.compact_threshold:
+                return True
+            tokens = remaining
         return self._summarize(tokens) or bool(count)
 
     def _add_cost(self, usage: Dict[str, int]) -> None:
@@ -2276,6 +2329,8 @@ class Agent:
             self._local_tools["skill"] = self._make_skill_tool()
         else:
             self._local_tools.pop("skill", None)
+        self._tools_cache_key = None
+        self._tools_cache = None
         self.refresh_system_prompt()
 
     def _make_ask_user_tool(self) -> ToolSpec:

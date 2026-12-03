@@ -64,3 +64,31 @@ def test_no_review_without_changes_or_when_off(tmp_path, monkeypatch):
     assert make(client, monkeypatch, tmp_path).run("hi").text == "hello"
     client = Script([write("a.txt", "x"), say("done")])
     assert make(client, monkeypatch, tmp_path, enabled=False).run("create").text == "done"
+
+
+def test_no_review_after_read_only_shell_command(tmp_path, monkeypatch):
+    shell_call = AssistantTurn(
+        tool_calls=[
+            ToolCall(
+                id="c1",
+                name="run_shell_command",
+                arguments=json.dumps({"command": "ls"}),
+            )
+        ]
+    )
+    client = Script([shell_call, say("listed files")])
+    response = make(client, monkeypatch, tmp_path, enabled=True).run("list files")
+    assert response.text == "listed files"
+    assert len(client.requests) == 2  # no self-review round-trip
+
+
+def test_no_review_when_verification_already_passed(tmp_path, monkeypatch):
+    from joshu.core.config import get_config_manager
+
+    client = Script([write("a.py", "x = 1\n"), say("done")])
+    agent = make(client, monkeypatch, tmp_path, enabled=True)
+    get_config_manager().set("verify_command", "python -c \"print('ok')\"")
+    response = agent.run("create a.py")
+    assert response.text == "done"
+    assert agent.last_verification == "passed"
+    assert len(client.requests) == 2  # verification passed, so self-review is skipped

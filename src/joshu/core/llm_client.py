@@ -198,6 +198,7 @@ class OpenAIChatClient:
         on_reasoning: Optional[Callable[[str], None]] = None,
         thinking: Optional[bool] = None,
         effort: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> AssistantTurn:
         """
         Run one completion (always streamed), passing text to `on_text` when given.
@@ -228,6 +229,8 @@ class OpenAIChatClient:
             extra_body = _merged(extra_body, self.high_effort_options)
         if extra_body:
             request["extra_body"] = extra_body
+        if timeout is not None:
+            request["timeout"] = timeout
 
         try:
             # Streamed even when nothing is shown (joshu run, -p, the SDK): the
@@ -422,12 +425,13 @@ class FallbackChatClient:
         on_reasoning: Optional[Callable[[str], None]] = None,
         thinking: Optional[bool] = None,
         effort: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> AssistantTurn:
         failures = []
         # Passed on only when set: a client may not know them
-        options = {
+        options: Dict[str, Any] = {
             key: value
-            for key, value in (("thinking", thinking), ("effort", effort))
+            for key, value in (("thinking", thinking), ("effort", effort), ("timeout", timeout))
             if value is not None
         }
         shown = []
@@ -472,7 +476,13 @@ class FallbackChatClient:
         )
 
 
-def create_chat_client(model: Optional[str] = None, provider: Optional[str] = None) -> ChatClient:
+def create_chat_client(
+    model: Optional[str] = None,
+    provider: Optional[str] = None,
+    *,
+    timeout: Optional[float] = None,
+    max_retries: Optional[int] = None,
+) -> ChatClient:
     """
     Build the chat client for the configured provider.
 
@@ -511,12 +521,22 @@ def create_chat_client(model: Optional[str] = None, provider: Optional[str] = No
             "Add custom ones under `providers:` in config.yaml."
         )
 
-    timeout = _number(config.get("request_timeout"), DEFAULT_REQUEST_TIMEOUT)
-    retries = int(_number(config.get("request_retries"), DEFAULT_REQUEST_RETRIES))
+    effective_timeout = _number(
+        timeout if timeout is not None else config.get("request_timeout"), DEFAULT_REQUEST_TIMEOUT
+    )
+    retries = int(
+        _number(
+            max_retries if max_retries is not None else config.get("request_retries"),
+            DEFAULT_REQUEST_RETRIES,
+        )
+    )
 
-    clients = [_client_for_provider(providers[name], model, timeout, retries)]
-    if named is not None and named.context_window:
-        clients[0].context_window = named.context_window
+    # Collect valid targets first so multi-endpoint fallback chains can cap
+    # per-client retries and fail over promptly instead of retrying 3x first.
+    targets: List[tuple[Any, Optional[str], Optional[int]]] = [
+        (providers[name], model, named.context_window if named is not None else None)
+    ]
+    primary_key = (providers[name].base_url, model or providers[name].default_model)
     for fallback in config.get("fallback_providers") or []:
         fallback_named = resolve_named_model(fallback)
         if fallback_named is not None:
@@ -526,15 +546,35 @@ def create_chat_client(model: Optional[str] = None, provider: Optional[str] = No
         if target not in providers:
             logger.debug(f"Skipping fallback {fallback}: unknown provider {target}")
             continue
+        fb_provider = providers[target]
+        fb_model = target_model or fb_provider.default_model
+        if not fb_model or (fb_provider.requires_key and not fb_provider.resolve_api_key()):
+            logger.debug(f"Skipping fallback {fallback}: unconfigured provider or model")
+            continue
+        if (fb_provider.base_url, fb_model) == primary_key:
+            continue
+        targets.append(
+            (
+                fb_provider,
+                fb_model,
+                fallback_named.context_window if fallback_named is not None else None,
+            )
+        )
+
+    effective_retries = min(retries, 1) if len(targets) > 1 else retries
+    clients: List[OpenAIChatClient] = []
+    for index, (target_provider, target_model, ctx_window) in enumerate(targets):
         try:
-            client = _client_for_provider(providers[target], target_model, timeout, retries)
+            client = _client_for_provider(
+                target_provider, target_model, effective_timeout, effective_retries
+            )
         except LLMError as e:
-            logger.debug(f"Skipping fallback {fallback}: {e}")
+            if index == 0:
+                raise
+            logger.debug(f"Skipping fallback {target_provider.name}: {e}")
             continue
-        if (client.base_url, client.model) == (clients[0].base_url, clients[0].model):
-            continue
-        if fallback_named is not None and fallback_named.context_window:
-            client.context_window = fallback_named.context_window
+        if ctx_window:
+            client.context_window = ctx_window
         clients.append(client)
 
     return clients[0] if len(clients) == 1 else FallbackChatClient(clients)
