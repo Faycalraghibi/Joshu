@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Sub-agent definitions take `permission_mode`, `mcp_servers` and their own `hooks` in YAML front matter (Claude Code's `permissionMode` / `mcpServers` too); a looser mode or hooks from an untrusted project are ignored.
 - Hook events `permission_request` (a hook can approve or deny before you are asked) and `after_tool_failure` (its context reaches the model), and HTTP hooks (`url:`, POSTed JSON, `${VAR}` headers), also from Claude Code plugins.
 - `before_tool` hooks can answer `ask` or `allow` for the permission prompt and replace the arguments (`updated_input`, or Claude Code's `permissionDecision` / `updatedInput`); `on_failure: block` makes a crashing or timed-out hook block the action.
 - Managed settings: `allow_auto_mode: false`, `managed_rules_only` (only the administrator's permission rules and no saved approvals), and `mcp_allowed_servers` / `mcp_denied_servers` by name, command line or URL.

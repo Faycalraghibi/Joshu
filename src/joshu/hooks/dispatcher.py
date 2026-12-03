@@ -57,6 +57,8 @@ class RegisteredHook:
     # like a command hook's stdout (headers: ${VAR} expanded)
     url: Optional[str] = None
     headers: Dict[str, str] = field(default_factory=dict)
+    # Fires only for this session (a sub-agent's own hooks); None: for all
+    session_id: Optional[str] = None
 
 
 class HookDispatcher:
@@ -198,8 +200,24 @@ class HookDispatcher:
         logger.info(f"Registered prompt hook for {event.value}")
 
     def clear_script_hooks(self) -> None:
-        """Remove all script and command hooks (Python hooks are kept)."""
-        self._hooks.clear()
+        """Remove the configured script and command hooks (Python and sub-agent hooks stay)."""
+        for event in list(self._hooks):
+            self._hooks[event] = [h for h in self._hooks[event] if h.session_id is not None]
+
+    def set_session_hooks(self, session_id: str, settings: Dict[str, Any]) -> List[str]:
+        """
+        Register a `hooks:` mapping that fires only for `session_id` (replacing
+        that session's earlier ones). Returns the problems found.
+        """
+        for event in list(self._hooks):
+            self._hooks[event] = [h for h in self._hooks[event] if h.session_id != session_id]
+        before = {event: list(hooks) for event, hooks in self._hooks.items()}
+        problems = _register_hooks(self, settings or {}, f"{session_id} hooks")
+        for event, hooks in self._hooks.items():
+            for hook in hooks:
+                if hook not in before.get(event, []):
+                    hook.session_id = session_id
+        return problems
 
     def register_python_hook(
         self,
@@ -300,6 +318,8 @@ class HookDispatcher:
 
         for hook in script_hooks:
             if not hook.enabled or not matches(hook.matcher, payload.event.value, payload.data):
+                continue
+            if hook.session_id is not None and hook.session_id != payload.session_id:
                 continue
 
             result = self._execute_hook(hook, payload)

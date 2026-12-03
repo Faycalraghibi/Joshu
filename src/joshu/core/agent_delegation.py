@@ -434,6 +434,7 @@ class AgentDelegationMixin:
         system_prompt: Optional[str] = None,
         workspace: Optional[Path] = None,
         quiet: bool = False,
+        session_id: Optional[str] = None,
     ) -> "Agent":
         same_cwd = workspace is None
         return self.__class__(
@@ -449,7 +450,7 @@ class AgentDelegationMixin:
             tool_names=tool_names,
             system_prompt=system_prompt,
             cwd=workspace or self.cwd,
-            session_id=f"{self.session_id}-sub",
+            session_id=session_id or f"{self.session_id}-sub",
             is_subagent=True,
             workspace=workspace,
             stream=False,
@@ -473,7 +474,29 @@ class AgentDelegationMixin:
             tool_names = None
         else:
             permissions = self.permissions
-            tool_names = spec.tools
+            tool_names = list(spec.tools) + _server_tools(spec.mcp_servers)
+        if spec.permission_mode is not None:
+            mode = self._subagent_mode(spec)
+            if mode != permissions.mode:
+                permissions = PermissionManager(
+                    mode,
+                    approver=self.permissions.approver,
+                    sandbox=self.permissions.sandbox,
+                    sandboxed_shell=self.permissions.sandboxed_shell,
+                    rules=self.permissions.rules,
+                )
+                permissions.reviewer = self.permissions.reviewer
+
+        session_id = None
+        if spec.hooks and spec.trusted():
+            from joshu.hooks.dispatcher import get_hook_dispatcher
+
+            # Its own session id: the hooks fire for this agent only
+            session_id = f"{self.session_id}-sub-{spec.name}"
+            for problem in get_hook_dispatcher().set_session_hooks(session_id, spec.hooks):
+                logger.warning(f"Agent {spec.name}: {problem}")
+        elif spec.hooks:
+            logger.warning(f"Agent {spec.name}: hooks ignored (the project isn't trusted)")
 
         client = self.client
         if spec.model and spec.model != getattr(self.client, "model", None):
@@ -489,4 +512,47 @@ class AgentDelegationMixin:
             tool_names=tool_names,
             system_prompt=build_subagent_prompt(spec.system_prompt, self.cwd),
             quiet=quiet,
+            session_id=session_id,
         )
+
+    def _subagent_mode(self, spec: SubagentSpec) -> PermissionMode:
+        """
+        A definition's permission_mode: stricter than this agent's always
+        applies; looser only from ~/.joshu/agents or a trusted project.
+        """
+        wanted = PermissionMode.from_string(spec.permission_mode or "default")
+        current = self.permissions.mode
+        if _LOOSENESS[wanted] <= _LOOSENESS[current]:
+            return wanted
+        if spec.source == "user" or (spec.source == "project" and spec.trusted()):
+            return wanted
+        logger.warning(
+            f"Agent {spec.name}: permission_mode {wanted.value} ignored (looser than "
+            f"{current.value}, from an untrusted definition)"
+        )
+        return current
+
+
+# How much each mode lets run without asking
+_LOOSENESS = {
+    PermissionMode.PLAN: 0,
+    PermissionMode.DEFAULT: 1,
+    PermissionMode.ACCEPT_EDITS: 2,
+    PermissionMode.AUTO: 3,
+    PermissionMode.BYPASS: 4,
+}
+
+
+def _server_tools(servers: Sequence[str]) -> List[str]:
+    """Names of the registered tools of these MCP servers."""
+    if not servers:
+        return []
+    from joshu.core.tool_registry import ToolRegistry
+
+    wanted = set(servers)
+    names = []
+    for spec in ToolRegistry().get_available_tools():
+        definition = getattr(spec.function, "definition", None)
+        if getattr(definition, "server_name", None) in wanted:
+            names.append(spec.name)
+    return names

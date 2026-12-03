@@ -418,6 +418,31 @@ agent's permission gate, so its edits and commands still ask you. Without a
 definitions in the `joshu.agents` format also work (use `model_name: inherit`
 for the main model).
 
+The front matter is YAML, and takes three more keys:
+
+```markdown
+---
+description: Files issues for failing tests
+tools: [read_file, run_shell_command]
+permission_mode: accept_edits   # default, accept_edits, auto, plan, bypass
+mcp_servers: [github]           # adds every tool of these MCP servers
+hooks:                          # fire for this sub-agent only
+  before_tool:
+    - command: ./scripts/check.sh
+      on_failure: block
+---
+```
+
+- `permission_mode` making the sub-agent stricter than the main agent always
+  applies. A looser one applies only to definitions in `~/.joshu/agents/` or a
+  trusted project (`joshu trust`); otherwise the main agent's mode is used.
+- `mcp_servers` names configured servers; their tools join the `tools` list.
+- `hooks` takes the same entries as the `hooks` setting. A project's are used
+  only once the project is trusted.
+
+Claude Code's spellings (`permissionMode: acceptEdits`, `bypassPermissions`,
+`mcpServers`) work too.
+
 ### Sub-agents that delegate
 
 A sub-agent can hand part of its own task to a sub-agent in turn, for example a
