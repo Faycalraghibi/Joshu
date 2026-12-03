@@ -26,6 +26,8 @@ Events fired by the agent:
 | `before_agent` | A request is about to be handled | `prompt` | skips the request |
 | `before_tool` | A tool call is about to run (before the permission prompt) | `tool_name`, `arguments` | skips the call; the model is told why |
 | `after_tool` | A tool call finished | `tool_name`, `result`, `success` | - |
+| `after_tool_failure` | A tool call failed (after `after_tool`); `additional_context` is added to the result the model sees | `tool_name`, `arguments`, `error` | - |
+| `permission_request` | You are about to be asked to approve a call; `"permission": "allow"` approves it, a block denies it, no answer asks you | `tool_name`, `arguments`, `reason` | denies the call |
 | `subagent_stop` | A sub-agent (`task`) finished | `description`, `response` | - |
 | `pre_compress` | Context is about to be cleared or summarized | `kind` (`clear` / `summarize`), `tokens`, `window` | skips it this time |
 | `notification` | Joshu needs you (an approval) | `message`, `tool_name` | - |
@@ -88,6 +90,25 @@ hooks:
     - command: ./scripts/policy-check.sh
       on_failure: block
 ```
+
+### HTTP hooks
+
+Instead of a command, a hook can be a URL: the payload is POSTed to it as
+JSON, and a 2xx response body is read like a command hook's output (the same
+`action`, `permission`, `updated_input`, `additional_context`). Other statuses
+and connection errors are failures (ignored, or blocking with
+`on_failure: block`). `${VAR}` in headers comes from the environment:
+
+```yaml
+hooks:
+  before_tool:
+    - url: https://policy.internal/joshu/check
+      headers: {Authorization: "Bearer ${POLICY_TOKEN}"}
+      timeout: 5
+      on_failure: block
+```
+
+Claude Code's `"type": "http"` hooks in plugins work the same way.
 
 ### Prompt hooks
 

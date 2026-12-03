@@ -489,6 +489,12 @@ class AgentPipelineMixin:
             output = UNTRUSTED_LABEL + output
 
         dispatch_after_tool(self.session_id, call.name, output, success)
+        if not success:
+            from joshu.hooks.dispatcher import dispatch_after_tool_failure
+
+            failure = dispatch_after_tool_failure(self.session_id, call.name, arguments, output)
+            if failure.context:
+                output += "\n\n" + failure.context
         self.events.on_tool_end(call.name, output, success)
         self._trace_event("tool", call.name, prepared.seconds, success=success)
         return output
