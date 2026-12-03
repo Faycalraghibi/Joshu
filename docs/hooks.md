@@ -77,6 +77,18 @@ shell from the current directory. Unknown events and malformed entries are
 reported when the agent starts. To act only on some tools, check
 `data.tool_name` in the hook.
 
+A hook that crashes, times out or exits with a code other than 0 or 2 is
+ignored. For a check that must run (an audit log, a policy server), add
+`on_failure: block`: then a failure blocks the action, with the error as the
+reason:
+
+```yaml
+hooks:
+  before_tool:
+    - command: ./scripts/policy-check.sh
+      on_failure: block
+```
+
 ### Prompt hooks
 
 Instead of a command, a hook can be a prompt that a model decides:
@@ -196,6 +208,31 @@ exit 0
 | `allow` | Continue execution |
 | `block` | Abort execution |
 | `modify` | Continue with modified data |
+| `ask` | `before_tool`: ask the user first, even where the call wouldn't ask |
+
+### Permission decisions (`before_tool`)
+
+Besides blocking, a `before_tool` hook can answer for the permission prompt
+with `"permission"`:
+
+- `"ask"` (or `"action": "ask"`): the user is asked, even for tools that run
+  without asking and in bypass mode; `message` is shown as the reason.
+  Without a user to ask (headless runs) the call is denied.
+- `"allow"`: no prompt. Deny rules, plan mode, protected files and commands
+  flagged unsafe still apply.
+- `"deny"`: the same as `block`.
+
+When hooks disagree, `ask` wins over `allow`, and any block wins.
+
+`"updated_input"` replaces the call's arguments with a whole new object; the
+permission check then looks at the new arguments:
+
+```python
+print(json.dumps({"permission": "allow", "updated_input": {**data["arguments"], "timeout": 60}}))
+```
+
+Claude Code's output works too: `hookSpecificOutput.permissionDecision`
+(`allow`, `ask`, `deny`), `permissionDecisionReason` and `updatedInput`.
 
 ## Use Cases
 

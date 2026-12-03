@@ -395,7 +395,13 @@ class AgentPipelineMixin:
             if isinstance(modified, dict):
                 arguments = modified
 
-        decision = self.permissions.check(call.name, arguments, spec.requires_approval)
+        decision = self.permissions.check(
+            call.name,
+            arguments,
+            spec.requires_approval,
+            hook_permission=hook.response.permission if hook.response else None,
+            hook_reason=hook.response.message if hook.response else None,
+        )
         if not decision.allowed:
             output = f"Permission denied: {decision.reason}"
             self._denials[call.name] = self._denials.get(call.name, 0) + 1

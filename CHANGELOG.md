@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `before_tool` hooks can answer `ask` or `allow` for the permission prompt and replace the arguments (`updated_input`, or Claude Code's `permissionDecision` / `updatedInput`); `on_failure: block` makes a crashing or timed-out hook block the action.
 - Managed settings: `allow_auto_mode: false`, `managed_rules_only` (only the administrator's permission rules and no saved approvals), and `mcp_allowed_servers` / `mcp_denied_servers` by name, command line or URL.
 - Permission rules accept globs in the tool name (`read_*`), and MCP tools match `mcp__<server>__<tool>`, so one rule can cover a whole server (`mcp__github__*`).
 - `shell_sandbox.fail_if_unavailable`: when no sandbox can run, the agent's shell commands are refused instead of running unsandboxed.

@@ -428,10 +428,21 @@ class PermissionManager:
         self._mode = value
 
     def check(
-        self, tool_name: str, arguments: Dict[str, Any], requires_approval: bool
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        requires_approval: bool,
+        hook_permission: Optional[str] = None,
+        hook_reason: Optional[str] = None,
     ) -> PermissionDecision:
-        """Check (and if needed ask about) one tool call."""
-        decision = self._check(tool_name, arguments, requires_approval)
+        """
+        Check (and if needed ask about) one tool call. `hook_permission` is a
+        before_tool hook's answer: "ask" asks like an ask rule, "allow" skips
+        the prompt (deny rules, plan mode and unsafe commands still apply).
+        """
+        decision = self._check(
+            tool_name, arguments, requires_approval, hook_permission, hook_reason
+        )
         from joshu.core.telemetry import get_telemetry
 
         exporter = get_telemetry()
@@ -440,7 +451,12 @@ class PermissionManager:
         return decision
 
     def _check(
-        self, tool_name: str, arguments: Dict[str, Any], requires_approval: bool
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        requires_approval: bool,
+        hook_permission: Optional[str] = None,
+        hook_reason: Optional[str] = None,
     ) -> PermissionDecision:
         # Saving a memory changes what every later session is told: an edit
         memory_write = is_memory_write(tool_name, arguments)
@@ -480,6 +496,22 @@ class PermissionManager:
         # plan mode still refuses what it doesn't allow
         asked_by = self.rules.asks(tool_name, arguments)
         if (
+            hook_permission == "ask"
+            and warning is None
+            and (
+                self.mode != PermissionMode.PLAN
+                or allowed_in_plan_mode(tool_name, requires_approval)
+            )
+        ):
+            return self._ask(
+                tool_name,
+                arguments,
+                f"a hook asks to confirm: {hook_reason}"
+                if hook_reason
+                else "a hook asks to confirm",
+                allow_always=False,
+            )
+        if (
             asked_by is not None
             and warning is None
             and self.mode != PermissionMode.BYPASS
@@ -513,6 +545,9 @@ class PermissionManager:
         # Unsafe shell commands always need an explicit yes, whatever the mode
         if warning is not None:
             return self._ask(tool_name, arguments, warning, allow_always=False)
+
+        if hook_permission == "allow":
+            return PermissionDecision(True)
 
         if self.mode == PermissionMode.BYPASS:
             return PermissionDecision(True)

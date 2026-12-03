@@ -221,7 +221,7 @@ def read_mcp_json(path: Path, root: Path) -> Dict[str, Any]:
 def response_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     """
     A Claude Code hook's JSON output in Joshu's terms: additional_context,
-    action ("block") and message.
+    action ("block"), message, permission ("allow" / "ask") and updated_input.
     """
     out: Dict[str, Any] = {}
     specific = (
@@ -231,6 +231,16 @@ def response_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     if context:
         out["additional_context"] = str(context)
     decision = str(data.get("decision") or specific.get("permissionDecision") or "").lower()
+    if decision in ("allow", "approve"):
+        out["permission"] = "allow"
+    elif decision == "ask":
+        out["permission"] = "ask"
+        reason = specific.get("permissionDecisionReason") or data.get("reason")
+        if reason:
+            out["message"] = str(reason)
+    updated = specific.get("updatedInput")
+    if isinstance(updated, dict):
+        out["updated_input"] = updated
     if decision in ("block", "deny") or data.get("continue") is False:
         out["action"] = "block"
         reason = (
