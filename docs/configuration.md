@@ -165,6 +165,7 @@ A name can be chosen by whoever writes the server's config, so list
 | `effort` | string | `""` | Reasoning effort sent with every call: `low`, `medium`, `high`, `xhigh`, `max`, or empty for the provider's default (`/effort`, `--effort`). Anthropic: `output_config.effort` on adaptive-thinking models (Opus 4.6+, Sonnet 4.6+, the 5.x models), a thinking budget that grows with the level on older ones. OpenAI Responses and providers with `high_effort_options`: `low`/`medium`/`high` (`xhigh` and `max` send `high`). "think hard" raises a lower level to `high` |
 | `allow_bypass` | boolean | `true` | `false` forbids bypass mode everywhere; meant for managed settings |
 | `allow_auto_mode` | boolean | `true` | `false` forbids auto mode everywhere; meant for managed settings |
+| `claude_project_files` | boolean | `true` | Read the project's `.claude/` agents, skills, commands, and `settings.json` hooks (trusted projects) |
 | `managed_rules_only` | boolean | `false` | In managed settings: only the administrator's permission rules apply |
 | `mcp_allowed_servers` | list | none | MCP servers that may be added (names, `command:<glob>`, `url:<glob>`); none set: any |
 | `mcp_denied_servers` | list | none | MCP servers that may not be added; wins over the allow list |

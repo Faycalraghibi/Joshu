@@ -216,6 +216,65 @@ def read_hooks_data(data: Any, root: Path) -> Dict[str, List[Dict[str, Any]]]:
     return hooks
 
 
+def claude_project_files() -> bool:
+    """Whether the project's .claude/ folder is read (the claude_project_files setting)."""
+    from joshu.core.config import get_config_manager
+
+    return bool(get_config_manager().get("claude_project_files", True))
+
+
+def claude_project_dir(start: Optional[Path] = None) -> Optional[Path]:
+    """The nearest folder at or above `start` with .claude/settings(.local).json (not home)."""
+    home = Path.home().resolve()
+    current = (start or Path.cwd()).resolve()
+    for directory in [current, *current.parents]:
+        if directory == home:
+            return None  # ~/.claude is Claude Code's user folder, not a project
+        folder = directory / ".claude"
+        if (folder / "settings.json").is_file() or (folder / "settings.local.json").is_file():
+            return directory
+    return None
+
+
+def project_hooks(
+    start: Optional[Path] = None,
+) -> "tuple[Dict[str, List[Dict[str, Any]]], List[str]]":
+    """
+    Hooks from the project's .claude/settings.json and settings.local.json,
+    in Joshu's form, if the project is trusted; and problems to report.
+    """
+    if not claude_project_files():
+        return {}, []
+    root = claude_project_dir(start)
+    if root is None:
+        return {}, []
+    hooks: Dict[str, List[Dict[str, Any]]] = {}
+    problems: List[str] = []
+    for name in ("settings.json", "settings.local.json"):
+        path = root / ".claude" / name
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            problems.append(f"{path}: {e}")
+            continue
+        for event, entries in read_hooks_data(data, root).items():
+            hooks.setdefault(event, []).extend(entries)
+    if not hooks:
+        return {}, problems
+    from joshu.core.config import _same_path, get_config_manager
+
+    trusted = get_config_manager().get("trusted_projects") or []
+    if not any(_same_path(str(p), root) for p in trusted):
+        problems.append(
+            f"hooks in {root / '.claude'} ignored: run `joshu trust` to apply this "
+            "project's settings"
+        )
+        return {}, problems
+    return hooks, problems
+
+
 def read_mcp_json(path: Path, root: Path) -> Dict[str, Any]:
     """MCP servers from a Claude Code .mcp.json ({"mcpServers": {...}})."""
     try:

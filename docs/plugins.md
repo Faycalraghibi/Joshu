@@ -71,7 +71,7 @@ from one fetches the marketplace again first. A plugin's
 |---|---|
 | `skills/`, `commands/` | Skills and slash commands (same formats) |
 | `agents/*.md` | Sub-agents; tool names (`Read`, `Bash`, ...) are translated, model aliases (`sonnet`, ...) use the main model |
-| `hooks/hooks.json` | Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PreCompact`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, with their `matcher` (over Claude Code tool names); `command` and `prompt` hooks |
+| `hooks/hooks.json` | Hooks: `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `PreCompact`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, with their `matcher` (over Claude Code tool names); `command`, `http` and `prompt` hooks |
 | `.mcp.json` | MCP servers |
 | `${CLAUDE_PLUGIN_ROOT}` | The installed plugin's directory |
 
@@ -80,5 +80,22 @@ in `hooks:`): their input has `hook_event_name`, `session_id`, `cwd`,
 `tool_name` / `tool_input` (Claude Code tool names), `prompt` and `source`
 beside Joshu's own fields, and their output is understood
 (`hookSpecificOutput.additionalContext`, `decision: "block"` with `reason`,
-`permissionDecision: "deny"`, `continue: false`). On Windows, a hook command
-starting with `python3` runs with the Python that exists.
+`permissionDecision` (`allow`, `ask`, `deny`), `updatedInput`,
+`continue: false`). On Windows, a hook command starting with `python3` runs
+with the Python that exists.
+
+## A project's `.claude/` folder
+
+A project set up for Claude Code works in Joshu without copying files:
+
+| In the project | In Joshu |
+|---|---|
+| `.claude/agents/*.md` | Sub-agents (`.joshu/agents/` wins on a name clash) |
+| `.claude/skills/` | Skills |
+| `.claude/commands/*.md` | Slash commands (`.joshu/commands/` wins) |
+| `.claude/settings.json`, `settings.local.json` | Their `hooks`, once the project is trusted (`joshu trust`); otherwise Joshu says they were ignored |
+
+The nearest folder with `.claude/settings.json` at or above the working
+directory counts (never your home folder: `~/.claude` is Claude Code's own).
+Other settings in those files (permissions, environment) are not read.
+`claude_project_files: false` turns all of this off.

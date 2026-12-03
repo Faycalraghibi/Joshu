@@ -78,7 +78,7 @@ class SubagentSpec:
         folder = self.path.resolve().parent
         if folder == (joshu_home() / "agents").resolve():
             return "user"
-        if folder.parts[-2:] == (".joshu", "agents"):
+        if folder.parts[-2:] in ((".joshu", "agents"), (".claude", "agents")):
             return "project"
         return "plugin"
 
@@ -95,11 +95,13 @@ class SubagentSpec:
 
 def agent_dirs(cwd: Optional[Path] = None) -> List[Path]:
     """Directories searched for sub-agent definitions, lowest priority first."""
+    from joshu.core.claude_compat import claude_project_files
     from joshu.core.plugins import plugin_dirs
     from joshu.core.sessions import joshu_home
 
     cwd = cwd or Path.cwd()
-    return [*plugin_dirs("agents"), joshu_home() / "agents", cwd / AGENTS_SUBDIR]
+    claude = [cwd / ".claude" / "agents"] if claude_project_files() else []
+    return [*plugin_dirs("agents"), joshu_home() / "agents", *claude, cwd / AGENTS_SUBDIR]
 
 
 def discover_subagents(cwd: Optional[Path] = None) -> Dict[str, SubagentSpec]:

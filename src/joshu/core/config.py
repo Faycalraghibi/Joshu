@@ -103,6 +103,9 @@ DEFAULT_CONFIG = {
     "allow_bypass": True,
     # False forbids auto mode (a model reviews actions); meant for managed settings
     "allow_auto_mode": True,
+    # Read the project's .claude/ folder too: agents, skills, commands, and
+    # hooks from .claude/settings.json (those only in a trusted project)
+    "claude_project_files": True,
     # True in managed settings: only the administrator's permission rules
     # apply (other layers' rules and saved approvals are ignored)
     "managed_rules_only": False,
@@ -266,6 +269,7 @@ class JoshuConfig:
     effort: str = ""
     allow_bypass: bool = True
     allow_auto_mode: bool = True
+    claude_project_files: bool = True
     managed_rules_only: bool = False
     mcp_allowed_servers: Optional[List[str]] = None
     mcp_denied_servers: Optional[List[str]] = None
