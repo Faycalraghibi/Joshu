@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import ssl
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Protocol
@@ -137,6 +138,27 @@ class ChatClient(Protocol):
         model's reasoning (from models that expose it) to `on_reasoning`."""
 
 
+_warm_ssl_context: Optional[ssl.SSLContext] = None
+_warm_ssl_lock = threading.Lock()
+
+
+def warm_ssl_context() -> ssl.SSLContext:
+    """Create and cache a default SSLContext so certifi CA parsing runs once."""
+    global _warm_ssl_context
+    ctx = _warm_ssl_context
+    if ctx is not None:
+        return ctx
+    with _warm_ssl_lock:
+        if _warm_ssl_context is None:
+            _warm_ssl_context = ssl.create_default_context()
+        return _warm_ssl_context
+
+
+def get_warm_ssl_context() -> Optional[ssl.SSLContext]:
+    """Return the cached SSLContext if already warmed, else None."""
+    return _warm_ssl_context
+
+
 class OpenAIChatClient:
     """Chat client for OpenAI-compatible APIs."""
 
@@ -180,12 +202,26 @@ class OpenAIChatClient:
             import httpx
 
             timeout_cls = httpx.Timeout
-        self._client = OpenAI(
-            base_url=base_url,
-            api_key=api_key,
-            timeout=timeout_cls(timeout, connect=10.0),
-            max_retries=max(0, max_retries),
-        )
+        timeout_obj = timeout_cls(timeout, connect=10.0)
+        http_client = None
+        default_client_cls = getattr(openai, "DefaultHttpxClient", None)
+        if default_client_cls is not None:
+            try:
+                http_client = default_client_cls(
+                    verify=warm_ssl_context(),
+                    timeout=timeout_obj,
+                )
+            except Exception:
+                http_client = None
+        client_kwargs: Dict[str, Any] = {
+            "base_url": base_url,
+            "api_key": api_key,
+            "timeout": timeout_obj,
+            "max_retries": max(0, max_retries),
+        }
+        if http_client is not None:
+            client_kwargs["http_client"] = http_client
+        self._client = OpenAI(**client_kwargs)
 
     def complete(
         self,
