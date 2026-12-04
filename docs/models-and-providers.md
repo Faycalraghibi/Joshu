@@ -61,7 +61,7 @@ your own tasks with
 |---|---|---|---|
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `poolside/laguna-s-2.1:free` |
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | - |
-| `anthropic` | `https://api.anthropic.com/v1/` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `GEMINI_API_KEY` | - |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | - |
 | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-large-latest` |
@@ -75,7 +75,8 @@ your own tasks with
 | `lmstudio` | `http://localhost:1234/v1` | not needed | - |
 | `vllm` | `http://localhost:8000/v1` | not needed | - |
 
-Anthropic and Gemini are reached through their OpenAI compatibility endpoints.
+Anthropic is reached through its native Messages API (prompt caching and
+extended thinking work); Gemini through its OpenAI compatibility endpoint.
 
 Put keys in the environment or in `.env` at the project root.
 
@@ -162,7 +163,9 @@ providers:
 
 Settings: `base_url` (required for custom providers), `api_key_env`, `api_key`,
 `headers`, `default_model`, `requires_key`, `description`, `request_options`
-(extra request fields), `cache_control_models` (see Prompt caching).
+(extra request fields), `cache_control_models` (see Prompt caching) and
+`protocol` (`openai`, the default, or `anthropic` for an endpoint that speaks
+Anthropic's Messages API, such as a gateway in front of it).
 
 ## Prompt caching
 
@@ -173,7 +176,11 @@ cache repeated prompt prefixes make long conversations cheaper and faster:
 |---|---|
 | OpenAI, DeepSeek | Automatic |
 | OpenRouter, Anthropic models (`anthropic/...`) | Joshu adds cache breakpoints (system prompt and latest message) |
-| Anthropic direct (`anthropic` preset) | Not available through Anthropic's OpenAI-compatible endpoint |
+| Anthropic direct (`anthropic` preset) | Joshu adds cache breakpoints (system prompt, tool definitions and the latest message), so every request of a tool loop reuses what came before |
+
+With the `anthropic` preset, extended thinking is something a request asks for:
+ it is on for "think hard", "think harder" and "ultrathink" (a 4,096 to 16,384
+token budget) and off otherwise, whatever the `thinking` setting says.
 
 Other models on OpenRouter use whatever caching their provider does
 automatically. A custom provider can ask for breakpoints with

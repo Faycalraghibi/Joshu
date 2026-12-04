@@ -47,6 +47,9 @@ class Provider:
     # Extra fields that ask for more reasoning for one request ("think hard",
     # "ultrathink" in the prompt); empty: the request just thinks
     high_effort_options: Dict[str, Any] = field(default_factory=dict)
+    # The wire protocol: "openai" (chat completions, the default) or "anthropic"
+    # (the native Messages API, with prompt caching and extended thinking)
+    protocol: str = "openai"
 
     def resolve_api_key(self) -> Optional[str]:
         """The API key, from the config value or the environment."""
@@ -84,10 +87,12 @@ BUILTIN_PROVIDERS: Dict[str, Provider] = {
         ),
         Provider(
             "anthropic",
-            "https://api.anthropic.com/v1/",
+            "https://api.anthropic.com",
             api_key_env="ANTHROPIC_API_KEY",
             default_model="claude-sonnet-5-5",
-            description="Anthropic Claude (OpenAI SDK compatibility endpoint)",
+            description="Anthropic Claude (native Messages API, prompt caching)",
+            protocol="anthropic",
+            cache_control_models=["*"],  # explicit breakpoints on every request
         ),
         Provider(
             "gemini",
@@ -176,7 +181,9 @@ _PROVIDER_FIELDS = {
     "cache_control_models",
     "no_thinking_options",
     "high_effort_options",
+    "protocol",
 }
+_PROTOCOLS = {"openai", "anthropic"}
 
 
 class ProviderError(ValueError):
@@ -203,6 +210,12 @@ def get_providers(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Provi
         if unknown:
             raise ProviderError(
                 f"Provider '{name}' has unknown settings: {', '.join(sorted(unknown))}"
+            )
+
+        if fields.get("protocol", "openai") not in _PROTOCOLS:
+            raise ProviderError(
+                f"Provider '{name}' has an unknown protocol '{fields['protocol']}' "
+                f"(use {' or '.join(sorted(_PROTOCOLS))})"
             )
 
         if name in providers:

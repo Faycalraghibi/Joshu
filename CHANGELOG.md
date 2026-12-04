@@ -4,6 +4,9 @@ All notable changes to the Joshu project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- Native Anthropic Messages API provider (`src/joshu/core/anthropic_client.py`, `AnthropicChatClient`): talks directly to `/v1/messages` over `httpx` with SSE streaming, tool-use/tool-result and multimodal image translation, prompt-cache breakpoints on system/tools/rolling last message, extended thinking with signed-block round-tripping, cache-token usage accounting, and native `/v1/models` listing; wired into `providers.py` (`protocol: "anthropic"`) and `create_chat_client()`.
+
 ### Changed
 - Reorganized interactive slash command handlers by topic into `commands.py` (router and core/help/status/doctor/modes), `commands_session.py` (session, history, rewind, compaction, export, and memory), `commands_config.py` (models, auth, settings, theme, permissions, skills, plugins, MCP, and agents), and `commands_runtime.py` (background shells, jobs, loops, teams, sub-agents, `/btw`, and code reviews), removing the legacy `commands_extra.py` and `commands_more.py` files.
 - Split `src/joshu/core/agent.py` (~2,764 lines) into five focused modules (`agent.py`, `agent_pipeline.py`, `agent_delegation.py`, `agent_tools.py`, `agent_conversation.py`) using mixins while preserving full backward compatibility for all `joshu.core.agent` imports, attributes, and test patch targets.
