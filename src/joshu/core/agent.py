@@ -451,6 +451,7 @@ class Agent(
                 finish_reason=turn.finish_reason,
             )
             self._add_cost(turn.usage)
+            self._measure_context(len(self.messages), turn.usage)
             self.messages.append(turn.to_message_dict())
             self.events.on_turn_end(turn)
 
