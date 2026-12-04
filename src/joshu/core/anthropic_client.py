@@ -101,10 +101,16 @@ class AnthropicChatClient:
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         max_retries: int = DEFAULT_REQUEST_RETRIES,
         transport: Optional[httpx.BaseTransport] = None,
+        api_key_provider: Optional[Callable[[], Optional[str]]] = None,
+        auth: str = "api_key",
     ) -> None:
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
+        # Called for each request when the key is a short-lived token
+        self.api_key_provider = api_key_provider
+        # "bearer": Authorization: Bearer (Google Cloud), else x-api-key
+        self.auth = auth
         self.extra_headers = {k: v for k, v in (extra_headers or {}).items() if v}
         self.extra_body = dict(extra_body or {})
         self.cache_breakpoints = cache_breakpoints
@@ -212,8 +218,15 @@ class AnthropicChatClient:
         return payload
 
     def _headers(self) -> Dict[str, str]:
+        if self.api_key_provider is not None:
+            self.api_key = self.api_key_provider() or self.api_key
+        auth = (
+            {"authorization": f"Bearer {self.api_key}"}
+            if self.auth == "bearer"
+            else {"x-api-key": self.api_key}
+        )
         return {
-            "x-api-key": self.api_key,
+            **auth,
             "anthropic-version": ANTHROPIC_VERSION,
             "content-type": "application/json",
             **self.extra_headers,

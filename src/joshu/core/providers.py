@@ -18,9 +18,18 @@ Built-in entries can be overridden the same way (e.g. a different base_url).
 
 from __future__ import annotations
 
+import logging
 import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PROVIDER = "nvidia"
 
@@ -50,18 +59,84 @@ class Provider:
     # The wire protocol: "openai" (chat completions, the default), "anthropic"
     # (native Messages API), or "openai_responses" (OpenAI Responses API)
     protocol: str = "openai"
+    # A command printing the key (a short-lived token): run when no key is
+    # set, and again after api_key_ttl seconds
+    api_key_command: Optional[str] = None
+    api_key_ttl: int = 3000
+    # "api_key": the protocol's own header (x-api-key for anthropic);
+    # "bearer": Authorization: Bearer <key>
+    auth: str = "api_key"
 
     def resolve_api_key(self) -> Optional[str]:
-        """The API key, from the config value or the environment."""
+        """The API key: the config value, the environment, or api_key_command."""
         if self.api_key:
             return self.api_key
-        if self.api_key_env:
-            return os.getenv(self.api_key_env) or None
+        if self.api_key_env and os.getenv(self.api_key_env):
+            return os.getenv(self.api_key_env)
+        if self.api_key_command:
+            return command_key(self.api_key_command, self.api_key_ttl)
         return None
 
+    def has_key_source(self) -> bool:
+        """A key is set, or the key command's program exists (without running it)."""
+        if self.api_key or (self.api_key_env and os.getenv(self.api_key_env)):
+            return True
+        if self.api_key_command:
+            program = shlex.split(self.api_key_command, posix=os.name != "nt")[:1]
+            return bool(program) and shutil.which(program[0].strip('"')) is not None
+        return False
+
+    def missing_variables(self) -> List[str]:
+        """Environment variables the base URL needs that aren't set."""
+        return [
+            name
+            for name, default in _VARIABLE.findall(self.base_url)
+            if not default and not os.getenv(name)
+        ]
+
+    def resolved_base_url(self) -> str:
+        """The base URL with ${VAR} and ${VAR:-default} filled in from the environment."""
+
+        def value(match: "re.Match[str]") -> str:
+            return os.getenv(match.group(1)) or match.group(2)
+
+        url = _VARIABLE.sub(value, self.base_url)
+        return re.sub(r"(?<!:)/{2,}", "/", url)
+
     def is_configured(self) -> bool:
-        """True when the provider can be used (has a key, or needs none)."""
-        return not self.requires_key or self.resolve_api_key() is not None
+        """True when the provider can be used (has a key or needs none, and its URL variables)."""
+        if self.missing_variables():
+            return False
+        return not self.requires_key or self.has_key_source()
+
+
+_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+_COMMAND_KEYS: Dict[str, Tuple[float, str]] = {}
+_COMMAND_LOCK = threading.Lock()
+COMMAND_TIMEOUT = 30
+
+
+def command_key(command: str, ttl: int) -> Optional[str]:
+    """The key printed by `command`, reused for `ttl` seconds."""
+    with _COMMAND_LOCK:
+        cached = _COMMAND_KEYS.get(command)
+        if cached is not None and time.monotonic() - cached[0] < ttl:
+            return cached[1]
+        try:
+            result = subprocess.run(
+                command, shell=True, capture_output=True, text=True, timeout=COMMAND_TIMEOUT
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            logger.warning(f"api_key_command failed: {e}")
+            return None
+        key = result.stdout.strip()
+        if result.returncode != 0 or not key:
+            logger.warning(
+                f"api_key_command exited with {result.returncode}: {result.stderr[:200]}"
+            )
+            return None
+        _COMMAND_KEYS[command] = (time.monotonic(), key)
+        return key
 
 
 BUILTIN_PROVIDERS: Dict[str, Provider] = {
@@ -100,6 +175,36 @@ BUILTIN_PROVIDERS: Dict[str, Provider] = {
             description="Anthropic Claude (native Messages API, prompt caching)",
             protocol="anthropic",
             cache_control_models=["*"],  # explicit breakpoints on every request
+        ),
+        Provider(
+            "bedrock",
+            # Claude in Amazon Bedrock: the Messages API on bedrock-mantle
+            "https://bedrock-mantle.${AWS_REGION:-us-east-1}.api.aws/anthropic",
+            api_key_env="AWS_BEARER_TOKEN_BEDROCK",
+            default_model="anthropic.claude-sonnet-5-5",
+            description="Claude in Amazon Bedrock (an Amazon Bedrock API key)",
+            protocol="anthropic",
+            cache_control_models=["*"],
+        ),
+        Provider(
+            "google-cloud",
+            # Claude Models on Google Cloud (Anthropic managed)
+            "https://claude.googleapis.com/v1/projects/${ANTHROPIC_GOOGLE_CLOUD_PROJECT}"
+            "/locations/global/workspaces/${ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID}/invoke",
+            api_key_env="ANTHROPIC_GOOGLE_CLOUD_ACCESS_TOKEN",
+            api_key_command="gcloud auth application-default print-access-token",
+            auth="bearer",
+            default_model="claude-sonnet-5-5",
+            description="Claude Models on Google Cloud, Anthropic managed (gcloud credentials)",
+            protocol="anthropic",
+            cache_control_models=["*"],
+        ),
+        Provider(
+            "azure",
+            # Azure OpenAI's v1 API; the model is the deployment name
+            "${AZURE_OPENAI_ENDPOINT}/openai/v1",
+            api_key_env="AZURE_OPENAI_API_KEY",
+            description="Azure OpenAI (model = your deployment name)",
         ),
         Provider(
             "gemini",
@@ -189,6 +294,9 @@ _PROVIDER_FIELDS = {
     "no_thinking_options",
     "high_effort_options",
     "protocol",
+    "api_key_command",
+    "api_key_ttl",
+    "auth",
 }
 _PROTOCOLS = {"openai", "anthropic", "openai_responses"}
 
@@ -219,6 +327,8 @@ def get_providers(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Provi
                 f"Provider '{name}' has unknown settings: {', '.join(sorted(unknown))}"
             )
 
+        if fields.get("auth", "api_key") not in ("api_key", "bearer"):
+            raise ProviderError(f"Provider '{name}': auth must be api_key or bearer")
         if fields.get("protocol", "openai") not in _PROTOCOLS:
             raise ProviderError(
                 f"Provider '{name}' has an unknown protocol '{fields['protocol']}' "
@@ -234,7 +344,12 @@ def get_providers(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Provi
         settings = dict(fields)
         # A custom provider without any key setting is assumed to be local
         settings.setdefault(
-            "requires_key", bool(settings.get("api_key_env") or settings.get("api_key"))
+            "requires_key",
+            bool(
+                settings.get("api_key_env")
+                or settings.get("api_key")
+                or settings.get("api_key_command")
+            ),
         )
         providers[name] = Provider(name=name, **settings)
     return providers

@@ -63,6 +63,9 @@ your own tasks with
 | `openai` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | - |
 | `openai-responses` | `https://api.openai.com/v1` | `OPENAI_API_KEY` | - |
 | `anthropic` | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` | `claude-sonnet-5-5` |
+| `bedrock` | `https://bedrock-mantle.${AWS_REGION:-us-east-1}.api.aws/anthropic` | `AWS_BEARER_TOKEN_BEDROCK` | `anthropic.claude-sonnet-5-5` |
+| `google-cloud` | `https://claude.googleapis.com/v1/projects/${ANTHROPIC_GOOGLE_CLOUD_PROJECT}/locations/global/workspaces/${ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID}/invoke` | `ANTHROPIC_GOOGLE_CLOUD_ACCESS_TOKEN`, else `gcloud auth application-default print-access-token` | `claude-sonnet-5-5` |
+| `azure` | `${AZURE_OPENAI_ENDPOINT}/openai/v1` | `AZURE_OPENAI_API_KEY` | - (your deployment name) |
 | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai/` | `GEMINI_API_KEY` | - |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | - |
 | `mistral` | `https://api.mistral.ai/v1` | `MISTRAL_API_KEY` | `mistral-large-latest` |
@@ -80,6 +83,26 @@ Anthropic is reached through its native Messages API (prompt caching and
 extended thinking work); Gemini through its OpenAI compatibility endpoint.
 
 Put keys in the environment or in `.env` at the project root.
+
+### Cloud platforms
+
+- **Amazon Bedrock** (`bedrock`): Claude in Amazon Bedrock, the Messages API on
+  the `bedrock-mantle` endpoint. Set `AWS_BEARER_TOKEN_BEDROCK` to an Amazon
+  Bedrock API key and `AWS_REGION` (default `us-east-1`). Model ids carry the
+  `anthropic.` prefix. Requests signed with AWS credentials (SigV4) aren't
+  supported; use a bearer token.
+- **Google Cloud** (`google-cloud`): Claude Models on Google Cloud (Anthropic
+  managed). Set `ANTHROPIC_GOOGLE_CLOUD_PROJECT` and
+  `ANTHROPIC_GOOGLE_CLOUD_WORKSPACE_ID` (`wrkspc_...`). The access token is
+  `ANTHROPIC_GOOGLE_CLOUD_ACCESS_TOKEN` when set, otherwise the output of
+  `gcloud auth application-default print-access-token`, fetched again every
+  50 minutes. It is sent as `Authorization: Bearer`.
+- **Azure OpenAI** (`azure`): set `AZURE_OPENAI_ENDPOINT`
+  (`https://<resource>.openai.azure.com`) and `AZURE_OPENAI_API_KEY`; the model
+  is your deployment name (`joshu use my-deployment`).
+
+A provider whose URL needs an unset variable is listed as not configured, and
+`joshu doctor` names the variable.
 
 NVIDIA's hosted open models (Nemotron, Llama, Qwen, DeepSeek, ...) take a free
 `nvapi-...` key from [build.nvidia.com](https://build.nvidia.com).
@@ -162,7 +185,24 @@ providers:
     base_url: http://gpu-box:11434/v1
 ```
 
+`base_url` can use `${VAR}` and `${VAR:-default}`, filled in from the
+environment. For short-lived tokens, `api_key_command` is a command that prints
+the key; it runs when neither `api_key` nor `api_key_env` gives one, and again
+after `api_key_ttl` seconds (default 3000). `auth: bearer` sends the key as
+`Authorization: Bearer` on the `anthropic` protocol instead of `x-api-key` (the
+OpenAI protocols always use bearer).
+
+```yaml
+providers:
+  gateway:
+    base_url: https://llm-gateway.internal/${TEAM:-core}
+    protocol: anthropic
+    api_key_command: vault read -field=token secret/llm
+    auth: bearer
+```
+
 Settings: `base_url` (required for custom providers), `api_key_env`, `api_key`,
+`api_key_command`, `api_key_ttl`, `auth`,
 `headers`, `default_model`, `requires_key`, `description`, `request_options`
 (extra request fields), `cache_control_models` (see Prompt caching) and
 `protocol` (`openai`, the default, `anthropic` for Anthropic's native Messages

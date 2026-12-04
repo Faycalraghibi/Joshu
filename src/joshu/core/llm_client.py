@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import ssl
 import threading
@@ -661,18 +662,35 @@ def _client_for_provider(
             "Pass --model or set `model` in config.yaml."
         )
 
+    missing = provider.missing_variables() if hasattr(provider, "missing_variables") else []
+    if missing:
+        raise LLMError(f"Provider '{provider.name}' needs {', '.join(missing)} set.")
+    base_url = (
+        provider.resolved_base_url()
+        if hasattr(provider, "resolved_base_url")
+        else provider.base_url
+    )
     api_key = provider.resolve_api_key()
     if provider.requires_key and not api_key:
         where = f"set {provider.api_key_env}" if provider.api_key_env else "set api_key"
+        if getattr(provider, "api_key_command", None):
+            where += f" or make `{provider.api_key_command}` work"
         raise LLMError(f"Provider '{provider.name}' needs an API key: {where}.")
 
     protocol = getattr(provider, "protocol", "openai")
     if protocol == "anthropic":
         from joshu.core.anthropic_client import AnthropicChatClient
 
+        refresh = None
+        if getattr(provider, "api_key_command", None) and not (
+            provider.api_key or (provider.api_key_env and os.getenv(provider.api_key_env))
+        ):
+            refresh = provider.resolve_api_key  # a short-lived token: fetched again when stale
         return AnthropicChatClient(
-            base_url=provider.base_url,
+            base_url=base_url,
             api_key=api_key or "",
+            api_key_provider=refresh,
+            auth=getattr(provider, "auth", "api_key"),
             model=model,
             extra_headers=dict(provider.headers),
             extra_body=dict(provider.request_options),
@@ -684,7 +702,7 @@ def _client_for_provider(
         from joshu.core.openai_responses_client import OpenAIResponsesClient
 
         return OpenAIResponsesClient(
-            base_url=provider.base_url,
+            base_url=base_url,
             api_key=api_key or "not-needed",
             model=model,
             extra_headers=dict(provider.headers),
@@ -693,7 +711,7 @@ def _client_for_provider(
             max_retries=retries,
         )
     return OpenAIChatClient(
-        base_url=provider.base_url,
+        base_url=base_url,
         api_key=api_key or "not-needed",
         model=model,
         extra_headers=dict(provider.headers),
