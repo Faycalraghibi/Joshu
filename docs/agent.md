@@ -617,13 +617,22 @@ may keep running until it finishes.
 ## Cost
 
 Each response's cost is added up for the conversation. OpenRouter reports the
-cost of every request; for other providers, give prices in USD per million
-tokens:
+cost of every request. Claude models have built-in prices (Anthropic's list
+prices, including the dated, Bedrock, Vertex and OpenRouter spellings of their
+ids, and Haiku 5.5's higher price past 100,000 prompt tokens). For other
+models, give prices in USD per million tokens; a configured price also
+replaces a built-in one:
 
 ```yaml
 model_pricing:
-  gpt-4.1-mini: {input: 0.40, output: 1.60}
+  gpt-4.1-mini: {input: 0.40, output: 1.60, cache_read: 0.10}
 ```
+
+Tokens served from the prompt cache cost `cache_read`, tokens written to it
+`cache_write`; both default to `input`. Built-in Claude prices use the cache
+read price of each model and 1.25x input for writes (the 5-minute cache).
+Prices change: the built-in table was taken from Anthropic's pricing page on
+2026-12-08, and doesn't know about discounts, batch or regional pricing.
 
 When a request's price is unknown the total is shown as unknown rather than
 undercounted. The cost appears in the footer after each request, as
@@ -651,7 +660,7 @@ sub-agents are included.
 | `diagnostics_enabled` | `true` | Check files after edits |
 | `diagnostics` | `{}` | Per-extension check commands |
 | `shell_sandbox` | `{mode: off}` | OS sandbox for shell commands |
-| `model_pricing` | `{}` | USD per million tokens, for providers that don't report cost |
+| `model_pricing` | `{}` | USD per million tokens (`input`, `output`, `cache_read`, `cache_write`), for models without a built-in price |
 
 ## Interactive commands
 

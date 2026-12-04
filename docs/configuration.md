@@ -156,7 +156,7 @@ A name can be chosen by whoever writes the server's config, so list
 | `permission_mode` | string | `default` | `default`, `accept_edits`, `plan` or `bypass` |
 | `agent_max_turns` | integer | `50` | Model calls per request before stopping |
 | `repo_map` | string | `auto` | A map of the project's files and definitions in the system prompt: `auto` (when the project fits, about 1,500 tokens), `always` (cut to fit), `never` |
-| `max_budget_usd` | number | `0` | Stop when the session has cost this much in USD; 0 = no limit. Models without a known price (`model_pricing`, or a provider-reported cost) count as free |
+| `max_budget_usd` | number | `0` | Stop when the session has cost this much in USD; 0 = no limit. Models without a known price (built-in for Claude models, `model_pricing`, or a provider-reported cost) count as free |
 | `max_request_tokens` | integer | `0` | Stop a request after it has used this many prompt + completion tokens; 0 = no limit |
 | `self_review` | boolean | `true` | Before finishing a request that edited files or ran commands, the agent checks its work against the request once (one extra model call) |
 | `verify_command` | string | `""` | Before finishing a request that edited code without running the tests, Joshu runs them (asking first in default mode) and sends failures back, twice at most. Empty: find the command (pytest, `npm test`, `go test`, `cargo test`); `off`: never |
@@ -182,7 +182,7 @@ A name can be chosen by whoever writes the server's config, so list
 | `diagnostics_enabled` | boolean | `true` | Check files after the agent edits them |
 | `diagnostics` | dict | `{}` | Per-extension check commands (`{file}` placeholder) |
 | `shell_sandbox` | dict | `{mode: off}` | OS sandbox for shell commands (see [Agent](agent.md#shell-sandbox)) |
-| `model_pricing` | dict | `{}` | USD per million tokens, for providers that don't report cost |
+| `model_pricing` | dict | `{}` | USD per million tokens (`input`, `output`, `cache_read`, `cache_write`), for models without a built-in price or to replace one |
 
 ### Memory and context
 
