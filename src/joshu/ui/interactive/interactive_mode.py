@@ -603,7 +603,11 @@ class InteractiveMode:
         from joshu.core.compaction import estimate_tokens
 
         window = int(getattr(agent, "context_window", 0) or 128000)
-        self.context_level = min(100, round(100 * estimate_tokens(agent.messages) / window))
+        measure = getattr(agent, "context_tokens", None)
+        tokens = measure() if callable(measure) else None
+        if not isinstance(tokens, int):
+            tokens = estimate_tokens(agent.messages)
+        self.context_level = min(100, round(100 * tokens / window))
 
     def activity_text(self) -> str:
         """Todo progress, running background shells and context use, for the bottom bar."""

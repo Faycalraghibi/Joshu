@@ -243,9 +243,13 @@ directory. Facts saved by older versions with `save_memory` (in
 
 - The system prompt includes the working directory, OS, shell, date, git
   branch, instruction files and saved memory (see Instructions).
-- When the conversation reaches `compact_threshold × context_window` (estimated
-  tokens), older turns are replaced by a model-written summary; the most recent
-  turns stay verbatim.
+- When the conversation reaches `compact_threshold × context_window` tokens,
+  older turns are replaced by a model-written summary; the most recent turns
+  stay verbatim. The size is the prompt size the provider reported for the last
+  request (system prompt and tool definitions included) plus an estimate of
+  what was added since; with providers that report no usage, an estimate of
+  the whole conversation (about 4 characters per token). The context bar under
+  the input uses the same count.
 - Long tool output is cut to `tool_output_limit` characters (head and tail kept).
 
 ## Undo

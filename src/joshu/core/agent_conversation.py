@@ -499,8 +499,27 @@ class AgentConversationMixin:
             sections=sections,
         )
 
+    def _measure_context(self, sent: int, usage: Dict[str, Any]) -> None:
+        """Remember the prompt size the provider reported for the first `sent` messages."""
+        prompt = int(usage.get("prompt_tokens", 0) or 0)
+        if prompt > 0:
+            self._measured_context = (self.messages, sent, prompt)
+
+    def context_tokens(self) -> int:
+        """
+        Tokens the next request will send: the provider's count for the last
+        request (system prompt and tools included) plus an estimate of the
+        messages added since; an estimate of everything when there is no count.
+        """
+        measured = getattr(self, "_measured_context", None)
+        if measured is not None:
+            messages, sent, prompt = measured
+            if messages is self.messages and len(self.messages) >= sent:
+                return prompt + estimate_tokens(self.messages[sent:])
+        return estimate_tokens(self.messages)
+
     def _maybe_compact(self) -> None:
-        tokens = estimate_tokens(self.messages)
+        tokens = self.context_tokens()
         # Cheapest first: clear old tool results; summarize only if still too big
         if self.clear_tool_results_at and tokens >= self.clear_tool_results_at:
             if self._pre_compress_blocked("clear", tokens):
@@ -511,7 +530,7 @@ class AgentConversationMixin:
             if count:
                 self.messages = cleared
                 self.events.on_context_cleared(count, freed)
-                tokens = estimate_tokens(self.messages)
+                tokens = self.context_tokens()
         if tokens < self.context_window * self.compact_threshold:
             return
         if self._pre_compress_blocked("summarize", tokens):
