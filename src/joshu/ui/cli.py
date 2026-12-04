@@ -579,18 +579,21 @@ def doctor(
     if provider is None:
         console.print(_check(False, f"Provider '{name}'", "unknown: see joshu providers"))
         return
-    console.print(_check(True, f"Provider {name}", provider.base_url))
+    missing = provider.missing_variables()
+    if missing:
+        console.print(
+            _check(False, f"Provider {name}", f"set {', '.join(missing)} ({provider.base_url})")
+        )
+        return
+    console.print(_check(True, f"Provider {name}", provider.resolved_base_url()))
 
     if provider.requires_key:
         source = provider.api_key_env or "api_key in config"
-        console.print(
-            _check(
-                provider.is_configured(),
-                "API key",
-                f"{source} {'set' if provider.is_configured() else 'missing'}",
-            )
-        )
-        if not provider.is_configured():
+        if provider.api_key_command:
+            source += f" or `{provider.api_key_command}`"
+        has_key = provider.has_key_source()
+        console.print(_check(has_key, "API key", f"{source} {'set' if has_key else 'missing'}"))
+        if not has_key:
             return
 
     model = model or provider.default_model

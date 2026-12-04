@@ -88,13 +88,16 @@ def list_models(provider: Any) -> List[ModelInfo]:
     Raises:
         CatalogError: the endpoint couldn't be reached or returned no list.
     """
-    base = provider.base_url.rstrip("/")
+    resolve = getattr(provider, "resolved_base_url", None)
+    base = (resolve() if callable(resolve) else provider.base_url).rstrip("/")
     headers = {}
     key = provider.resolve_api_key()
     if getattr(provider, "protocol", "openai") == "anthropic":
         url = base + ("/models" if base.endswith("/v1") else "/v1/models")
         headers["anthropic-version"] = "2023-06-01"
-        if key:
+        if key and getattr(provider, "auth", "api_key") == "bearer":
+            headers["Authorization"] = f"Bearer {key}"
+        elif key:
             headers["x-api-key"] = key
     else:
         url = base + "/models"
