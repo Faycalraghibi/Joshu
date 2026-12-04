@@ -58,11 +58,18 @@ def list_models(provider: Any) -> List[ModelInfo]:
     Raises:
         CatalogError: the endpoint couldn't be reached or returned no list.
     """
-    url = provider.base_url.rstrip("/") + "/models"
+    base = provider.base_url.rstrip("/")
     headers = {}
     key = provider.resolve_api_key()
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
+    if getattr(provider, "protocol", "openai") == "anthropic":
+        url = base + ("/models" if base.endswith("/v1") else "/v1/models")
+        headers["anthropic-version"] = "2023-06-01"
+        if key:
+            headers["x-api-key"] = key
+    else:
+        url = base + "/models"
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
     try:
         response = httpx.get(url, headers=headers, timeout=LIST_TIMEOUT)
         response.raise_for_status()
