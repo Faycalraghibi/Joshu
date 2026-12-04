@@ -449,6 +449,9 @@ def _usage_dict(usage: Dict[str, int]) -> Dict[str, int]:
     }
     if cached > 0:
         result["cached_tokens"] = cached
+    written = usage.get("cache_creation_input_tokens", 0)
+    if written > 0:
+        result["cache_write_tokens"] = written
     return result
 
 
