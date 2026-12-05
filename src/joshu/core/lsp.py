@@ -8,10 +8,16 @@ it is needed and keeps it running for the session:
     JavaScript / TypeScript typescript-language-server
     Go                      gopls
     Rust                    rust-analyzer
+    C / C++                 clangd
+    Java                    jdtls
+    C#                      csharp-ls, OmniSharp
+    Ruby                    ruby-lsp, solargraph
+    PHP                     intelephense, phpactor
 
 After the agent edits a file, the server's errors for that file go back to the
 model (alongside the built-in syntax checks). The `code_nav` tool asks the
-server for definitions, references and hover information.
+server for definitions, references, implementations, type definitions, hover
+information, the symbols of a file or the workspace, and renames.
 
 Configure with the `lsp` setting: `false` turns language servers off, and
 `{python: "pylsp", rust: ""}` picks a command per language ("" disables one).
@@ -59,6 +65,45 @@ LANGUAGES: Dict[str, Tuple[Dict[str, str], List[List[str]]]] = {
     ),
     "go": ({".go": "go"}, [["gopls"]]),
     "rust": ({".rs": "rust"}, [["rust-analyzer"]]),
+    "cpp": (
+        {
+            ".c": "c",
+            ".h": "c",
+            ".cc": "cpp",
+            ".cpp": "cpp",
+            ".cxx": "cpp",
+            ".hh": "cpp",
+            ".hpp": "cpp",
+            ".hxx": "cpp",
+        },
+        [["clangd"]],
+    ),
+    "java": ({".java": "java"}, [["jdtls"]]),
+    "csharp": ({".cs": "csharp"}, [["csharp-ls"], ["OmniSharp", "-lsp"]]),
+    "ruby": ({".rb": "ruby", ".rake": "ruby"}, [["ruby-lsp"], ["solargraph", "stdio"]]),
+    "php": ({".php": "php"}, [["intelephense", "--stdio"], ["phpactor", "language-server"]]),
+}
+
+SYMBOL_KINDS = {
+    1: "file",
+    2: "module",
+    3: "namespace",
+    4: "package",
+    5: "class",
+    6: "method",
+    7: "property",
+    8: "field",
+    9: "constructor",
+    10: "enum",
+    11: "interface",
+    12: "function",
+    13: "variable",
+    14: "constant",
+    22: "enum member",
+    23: "struct",
+    24: "event",
+    25: "operator",
+    26: "type parameter",
 }
 
 STARTUP_TIMEOUT = 20.0
@@ -188,10 +233,19 @@ class LSPClient:
                         "publishDiagnostics": {"versionSupport": True},
                         "diagnostic": {"dynamicRegistration": False},
                         "definition": {"linkSupport": True},
+                        "implementation": {"linkSupport": True},
+                        "typeDefinition": {"linkSupport": True},
                         "references": {},
                         "hover": {"contentFormat": ["plaintext", "markdown"]},
+                        "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+                        "rename": {"prepareSupport": False},
                     },
-                    "workspace": {"workspaceFolders": True, "configuration": True},
+                    "workspace": {
+                        "workspaceFolders": True,
+                        "configuration": True,
+                        "symbol": {},
+                        "workspaceEdit": {"documentChanges": True},
+                    },
                 },
             },
             timeout=STARTUP_TIMEOUT,
@@ -485,6 +539,136 @@ class LSPClient:
                 c.get("value", "") if isinstance(c, dict) else str(c) for c in contents
             )
         return str(contents or "")
+
+    def document_symbols(self, path: Path, language_id: str) -> List[Symbol]:
+        """The symbols defined in `path`, outline order, nested ones with their depth."""
+        uri = self.sync(path, language_id)
+        result = self.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        found: List[Symbol] = []
+
+        def walk(items: Any, depth: int) -> None:
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                span = item.get("selectionRange") or item.get("range")
+                if span is None:  # SymbolInformation (flat)
+                    span = (item.get("location") or {}).get("range") or {}
+                start = span.get("start") or {}
+                found.append(
+                    Symbol(
+                        name=str(item.get("name", "")),
+                        kind=SYMBOL_KINDS.get(item.get("kind", 0), "symbol"),
+                        path=path.resolve(),
+                        line=int(start.get("line", 0)) + 1,
+                        column=int(start.get("character", 0)) + 1,
+                        depth=depth,
+                        container=str(item.get("containerName") or ""),
+                    )
+                )
+                walk(item.get("children"), depth + 1)
+
+        walk(result, 0)
+        return found
+
+    def workspace_symbols(self, query: str) -> List[Symbol]:
+        """Symbols across the workspace whose name matches `query`."""
+        result = self.request("workspace/symbol", {"query": query})
+        found = []
+        for item in result if isinstance(result, list) else []:
+            if not isinstance(item, dict):
+                continue
+            location = item.get("location") or {}
+            uri = location.get("uri")
+            if not uri:
+                continue
+            start = (location.get("range") or {}).get("start") or {}
+            found.append(
+                Symbol(
+                    name=str(item.get("name", "")),
+                    kind=SYMBOL_KINDS.get(item.get("kind", 0), "symbol"),
+                    path=uri_to_path(uri),
+                    line=int(start.get("line", 0)) + 1,
+                    column=int(start.get("character", 0)) + 1,
+                    container=str(item.get("containerName") or ""),
+                )
+            )
+        return found
+
+    def rename(
+        self, path: Path, language_id: str, line: int, column: int, new_name: str
+    ) -> Dict[Path, List[Dict[str, Any]]]:
+        """The text edits, per file, that rename the symbol at the position."""
+        uri = self.sync(path, language_id)
+        result = self.request(
+            "textDocument/rename",
+            {
+                "textDocument": {"uri": uri},
+                "position": {"line": line - 1, "character": column - 1},
+                "newName": new_name,
+            },
+        )
+        return workspace_edit_files(result)
+
+
+@dataclass
+class Symbol:
+    name: str
+    kind: str
+    path: Path
+    line: int  # 1-based
+    column: int  # 1-based
+    depth: int = 0
+    container: str = ""
+
+
+def workspace_edit_files(edit: Any) -> Dict[Path, List[Dict[str, Any]]]:
+    """
+    The text edits of an LSP WorkspaceEdit, per file. File creations, renames
+    and deletions in documentChanges raise LSPError: they aren't supported.
+    """
+    files: Dict[Path, List[Dict[str, Any]]] = {}
+    if not isinstance(edit, dict):
+        return files
+    for change in edit.get("documentChanges") or []:
+        if not isinstance(change, dict):
+            continue
+        if "kind" in change:
+            raise LSPError(f"The rename also wants to {change['kind']} a file; not supported")
+        uri = (change.get("textDocument") or {}).get("uri")
+        if uri:
+            files.setdefault(uri_to_path(uri), []).extend(change.get("edits") or [])
+    for uri, edits in (edit.get("changes") or {}).items():
+        files.setdefault(uri_to_path(uri), []).extend(edits or [])
+    return files
+
+
+def apply_text_edits(text: str, edits: List[Dict[str, Any]]) -> str:
+    """`text` with LSP TextEdits applied (positions in the original text)."""
+    lines = text.split("\n")
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line) + 1)
+
+    def offset(position: Dict[str, Any]) -> int:
+        line = int(position.get("line", 0))
+        if line >= len(lines):
+            return len(text)
+        return starts[line] + min(int(position.get("character", 0)), len(lines[line]))
+
+    spans = sorted(
+        (
+            (
+                offset((e.get("range") or {}).get("start") or {}),
+                offset((e.get("range") or {}).get("end") or {}),
+                str(e.get("newText", "")),
+            )
+            for e in edits
+        ),
+        reverse=True,
+    )
+    for start, end, new in spans:
+        text = text[:start] + new + text[end:]
+    return text
 
 
 def _normalize_uri(uri: str) -> str:
