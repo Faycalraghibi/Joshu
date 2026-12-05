@@ -201,9 +201,10 @@ class _Working:
         queued = len(queued_messages())
         if queued:
             details.append(f"{queued} queued")
-        from joshu.tools.shell_tool import foreground_running
+        from joshu.tools.shell_tool import foreground_running, foreground_tail
 
-        if foreground_running():
+        running = foreground_running()
+        if running:
             details.append("ctrl+b to background")
         details.append("esc to interrupt")
         yield Text.assemble(
@@ -211,6 +212,11 @@ class _Working:
             (f"{self.label}… ", _s("accent")),
             (f"({' · '.join(details)})", "dim"),
         )
+        if running:  # what the command prints, as it prints it
+            for line in foreground_tail():
+                yield Text(
+                    "  │ " + _one_line(line, options.max_width - 4), style="dim", no_wrap=True
+                )
         from joshu.ui.key_listener import listening, typing_cursor, typing_now
 
         if listening():  # interactive mode: keys typed now are read

@@ -193,6 +193,9 @@ What you type while Joshu works shows under the working line:
 - Anything else and Enter is **queued**: it is sent by itself as soon as the
   task ends (the working line and the bar count what's queued). Text without
   Enter is kept as the start of your next prompt.
+- While a shell command runs, its last four lines of output show under the
+  working line as it prints them (colors removed); the model still gets the
+  whole output when the command ends.
 - **Ctrl+B** while a shell command runs moves it to the background: it keeps
   running, `/bashes` and ↓ show it, and Joshu reads its output with
   `bash_output`.
