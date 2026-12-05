@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `code_nav` gains `implementation`, `type_definition`, `symbols`, `workspace_symbols` and `rename` (returned as an `apply_patch` patch), and language servers for C/C++, Java, C#, Ruby and PHP are found on PATH.
 - Built-in `bedrock` (Claude in Amazon Bedrock, bearer key), `google-cloud` (Claude Models on Google Cloud, gcloud access token) and `azure` (Azure OpenAI v1) providers. Providers can use `${VAR}` in `base_url`, get their key from `api_key_command` (refreshed after `api_key_ttl`), and send it as a bearer token (`auth: bearer`).
 - Compaction and the context bar use the prompt size the provider reports (plus an estimate of newer messages), and fall back to the character estimate only without reported usage.
 - Built-in prices for Claude models (any spelling of their ids), and cost counts cache reads and writes at their own prices (`cache_read` / `cache_write` in `model_pricing` for other models).

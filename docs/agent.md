@@ -159,7 +159,7 @@ to your user config.
 | `multi_edit` | Several exact-text edits to one file, all or nothing (loaded on demand) | yes |
 | `apply_patch` | Edit, add, delete and move several files with one patch in the Codex format, all or nothing (offered up front to GPT and Codex models, loaded on demand for others; `edit_format: patch` or `replace` overrides) | yes |
 | `notebook_edit` | Replace, insert or delete a Jupyter notebook cell (loaded on demand) | yes |
-| `code_nav` | Definition, references or hover from the language server (loaded on demand) | no |
+| `code_nav` | Definition, references, implementations, type definition, hover, file and workspace symbols, rename (as a patch) from the language server (loaded on demand) | no |
 | `run_shell_command` | Run a command (fresh shell each call; `background: true` for long-running ones) | yes |
 | `bash_output`, `kill_bash` | Read the output of / stop a background command (loaded when one starts); `bash_output` can wait, `until` its output matches a regex (a server's "Listening on") or, with `timeout` alone, until it ends | no |
 | `web_search` / `web_fetch` | Search the web / fetch a URL | yes / yes (a query or URL can carry project data out) |
@@ -577,12 +577,27 @@ arguments, missing imports, ...) go back to the model the same way:
 | JavaScript / TypeScript | `typescript-language-server` |
 | Go | `gopls` |
 | Rust | `rust-analyzer` |
+| C / C++ | `clangd` |
+| Java | `jdtls` |
+| C# | `csharp-ls`, `OmniSharp -lsp` |
+| Ruby | `ruby-lsp`, `solargraph stdio` |
+| PHP | `intelephense --stdio`, `phpactor language-server` |
 
 Install one, e.g. `pip install basedpyright` or `npm install -g pyright`;
 `/doctor` shows which are found. The `code_nav` tool (loaded on demand) asks the
-server for a symbol's **definition**, its **references** or **hover**
-information (type and docs); the model can give the symbol's name instead of an
-exact position.
+server for:
+
+- a symbol's **definition**, **references**, **implementation** (of an
+  interface or abstract method), **type_definition**, or **hover** information
+  (type and docs); the model can give the symbol's name instead of an exact
+  position;
+- **symbols**: the outline of a file;
+- **workspace_symbols**: symbols across the project matching a name;
+- **rename**: the server's edits for renaming a symbol everywhere, returned as
+  an `apply_patch` patch. Nothing is written until the model applies it, so the
+  rename is approved, undoable and checked like any other edit. Renames that
+  would create, move or delete files, or touch files outside the project, are
+  refused.
 
 ```yaml
 lsp:
