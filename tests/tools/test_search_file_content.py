@@ -98,7 +98,7 @@ def test_added_directory_is_searched(repo, extra_dir, is_git):
     assert files(result) == ["lib.py"]
 
 
-def test_python_fallback_prunes_noise_dirs_and_skips_binaries(tmp_path):
+def test_python_fallback_prunes_noise_dirs_and_skips_binaries(tmp_path, monkeypatch):
     filesystem_tools.set_workspace_root(tmp_path)
     try:
         (tmp_path / "src").mkdir()
@@ -109,6 +109,12 @@ def test_python_fallback_prunes_noise_dirs_and_skips_binaries(tmp_path):
             d.mkdir()
             (d / "noise.py").write_text("NEEDLE = 0\n", encoding="utf-8")
 
+        # Outside a repository ripgrep, when installed, skips the same folders
+        assert files(search_file_content_tool("NEEDLE")) == ["src/app.py"]
+
+        from joshu.tools import grep_engine
+
+        monkeypatch.setattr(grep_engine.shutil, "which", lambda name: None)  # no ripgrep
         result = search_file_content_tool("NEEDLE")
         assert result["success"]
         assert result["method"] == "regex"
