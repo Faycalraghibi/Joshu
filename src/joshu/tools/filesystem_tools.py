@@ -21,7 +21,7 @@ from difflib import unified_diff
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set, Union
 
-from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker, is_protected
+from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker
 from joshu.core.tool_registry import register_tool
 
 logger = logging.getLogger(__name__)
@@ -899,7 +899,10 @@ def glob_tool(
 
 @register_tool(
     name="search_file_content",
-    description="Search file contents with a regex; returns matching lines with file paths and line numbers.",
+    description="Search file contents with a regex (ripgrep when installed). output_mode: "
+    "content (matching lines, the default), files (paths with a match) or count (matching "
+    "lines per file). context: lines shown around each match. multiline: the pattern can "
+    "span lines (. matches newlines).",
     parameters={
         "type": "object",
         "properties": {
@@ -921,8 +924,14 @@ def glob_tool(
             },
             "max_results": {
                 "type": "integer",
-                "description": "Maximum number of results (default: 50)",
+                "description": "Maximum matches, or files in files/count mode (default: 50)",
             },
+            "output_mode": {"type": "string", "enum": ["content", "files", "count"]},
+            "context": {
+                "type": "integer",
+                "description": "Lines before and after each match (content mode, max 10)",
+            },
+            "multiline": {"type": "boolean", "description": "Let the pattern span lines"},
         },
         "required": ["pattern"],
     },
@@ -935,20 +944,23 @@ def search_file_content_tool(
     file_pattern: Optional[str] = None,
     case_sensitive: bool = True,
     max_results: int = 50,
+    output_mode: str = "content",
+    context: int = 0,
+    multiline: bool = False,
 ) -> Dict[str, Any]:
-    """
-    Search for pattern in file contents.
+    """Search file contents: ripgrep, else git grep, else Python (see grep_engine)."""
+    from joshu.tools.grep_engine import (
+        Search,
+        SearchError,
+        git_grep,
+        normalize,
+        python_search,
+        ripgrep,
+    )
 
-    Args:
-        pattern: Regex pattern to search for
-        path: Directory or file to search
-        file_pattern: Glob pattern to filter files
-        case_sensitive: Case sensitivity
-        max_results: Maximum results
-
-    Returns:
-        Dictionary with search results
-    """
+    error, context = normalize(output_mode, context)
+    if error:
+        return {"success": False, "error": error}
     try:
         resolved = resolve_path(path)
 
@@ -961,62 +973,24 @@ def search_file_content_tool(
             (r for r in workspace_dirs() if resolved == r or r in resolved.parents),
             key=lambda r: len(r.parts),
         )
+        scope = resolved.relative_to(root).as_posix()
 
-        # Try git grep first (faster). It runs from that root so the paths it
-        # prints match the fallback's; the pattern goes after -e and the paths
-        # after --, so neither can be read as an option.
-        try:
-            scope = resolved.relative_to(root).as_posix()
-            if resolved.is_dir() and file_pattern:
-                pathspec = file_pattern if scope == "." else f"{scope}/{file_pattern}"
-            else:
-                pathspec = scope
-            cmd = ["git", "grep", "-n", "--no-color", "--untracked", "-P"]
-            if not case_sensitive:
-                cmd.append("-i")
-            cmd.extend(["-e", pattern, "--", pathspec])
-
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                cwd=root,
+        def fresh() -> Search:
+            return Search(
+                pattern,
+                case_sensitive=case_sensitive,
+                max_results=max(1, int(max_results or 50)),
+                output_mode=output_mode,
+                context=context,
+                multiline=bool(multiline),
             )
 
-            # 0: matches, 1: no match. Anything else (not a repository, no
-            # PCRE support, a path outside the repository) uses the fallback.
-            if result.returncode in (0, 1):
-                matches = []
-                for line in result.stdout.splitlines():
-                    if len(matches) >= max_results:
-                        break
-                    parts = line.split(":", 2)
-                    if len(parts) >= 3 and not is_protected(parts[0]):
-                        matches.append(
-                            {
-                                "file": parts[0],
-                                "line_number": int(parts[1]),
-                                "content": parts[2].strip(),
-                            }
-                        )
-                return {
-                    "success": True,
-                    "pattern": pattern,
-                    "matches": matches,
-                    "total_matches": len(matches),
-                    "method": "git grep",
-                }
-        except (subprocess.SubprocessError, FileNotFoundError):
-            pass
-
-        # Fallback to Python regex search
-        flags = 0 if case_sensitive else re.IGNORECASE
-        regex = re.compile(pattern, flags)
-
-        matches = []
-        files_to_search = []
+        # The pattern goes after -e and the paths after --, so neither can be
+        # read as an option
+        for engine in (ripgrep, git_grep):
+            found = engine(fresh(), scope, root, file_pattern, resolved.is_dir())
+            if found is not None:
+                return found
 
         if resolved.is_file():
             files_to_search = [resolved]
@@ -1034,48 +1008,12 @@ def search_file_content_tool(
             files_to_search = [
                 resolved / rel for rel in _walk_files(resolved, glob_pattern) if matcher.match(rel)
             ]
+        return python_search(fresh(), files_to_search, lambda f: f.relative_to(root).as_posix())
 
-        for file_path in files_to_search:
-            if not file_path.is_file() or is_protected(file_path.as_posix()):
-                continue
-
-            try:
-                with open(file_path, "rb") as f:
-                    head = f.read(8192)
-                    if b"\x00" in head:
-                        continue
-                    raw = head + f.read()
-                content = raw.decode("utf-8", errors="ignore")
-                for i, line in enumerate(content.splitlines(), 1):
-                    if regex.search(line):
-                        matches.append(
-                            {
-                                "file": file_path.relative_to(root).as_posix(),
-                                "line_number": i,
-                                "content": line.strip()[:200],  # Truncate long lines
-                            }
-                        )
-
-                        if len(matches) >= max_results:
-                            break
-            except Exception:
-                continue
-
-            if len(matches) >= max_results:
-                break
-
-        return {
-            "success": True,
-            "pattern": pattern,
-            "matches": matches,
-            "total_matches": len(matches),
-            "method": "regex",
-        }
-
+    except SearchError as e:
+        return {"success": False, "error": str(e)}
     except ValueError as e:
         return {"success": False, "error": str(e)}
-    except re.error as e:
-        return {"success": False, "error": f"Invalid regex pattern: {str(e)}"}
     except Exception as e:
         logger.error(f"Error searching files: {e}")
         return {"success": False, "error": f"Failed to search files: {str(e)}"}
