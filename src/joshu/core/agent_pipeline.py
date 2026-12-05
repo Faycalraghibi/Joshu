@@ -437,6 +437,8 @@ class AgentPipelineMixin:
             self._changed_this_request = True
         if call.name == "run_shell_command" and arguments.get("background"):
             self._loaded_tools.update({"bash_output", "kill_bash"})
+        if call.name == "run_shell_command" and arguments.get("interactive"):
+            self._loaded_tools.update({"bash_output", "kill_bash", "bash_input"})
 
     def _is_read_only_shell(self, arguments: Dict[str, Any]) -> bool:
         """True when a shell call is a single read-only command inside the project."""

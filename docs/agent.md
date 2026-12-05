@@ -160,7 +160,8 @@ to your user config.
 | `apply_patch` | Edit, add, delete and move several files with one patch in the Codex format, all or nothing (offered up front to GPT and Codex models, loaded on demand for others; `edit_format: patch` or `replace` overrides) | yes |
 | `notebook_edit` | Replace, insert or delete a Jupyter notebook cell (loaded on demand) | yes |
 | `code_nav` | Definition, references, implementations, type definition, hover, file and workspace symbols, rename (as a patch) from the language server (loaded on demand) | no |
-| `run_shell_command` | Run a command (fresh shell each call; `background: true` for long-running ones) | yes |
+| `run_shell_command` | Run a command (fresh shell each call; `background: true` for long-running ones; `interactive: true` for ones that ask for input) | yes |
+| `bash_input` | Type into an interactive command: text and Enter, or a control key (`ctrl_c`, `ctrl_d`, `ctrl_z`, `escape`, `tab`); returns the output that follows (loaded when one starts) | yes |
 | `bash_output`, `kill_bash` | Read the output of / stop a background command (loaded when one starts); `bash_output` can wait, `until` its output matches a regex (a server's "Listening on") or, with `timeout` alone, until it ends | no |
 | `web_search` / `web_fetch` | Search the web / fetch a URL | yes / yes (a query or URL can carry project data out) |
 | `write_todos` | Track steps | no |
@@ -170,6 +171,25 @@ to your user config.
 | `task_output` | The answer of a background task, or that it's still running (loaded when one starts) | no |
 | `spawn_teammate`, `send_message`, `team_tasks` | Agent teams: start a teammate, message members, share a task list (see Agent teams; the last two once a team exists) | no |
 | MCP tools | Tools from configured MCP servers (loaded on demand with `load_tools` when there are many) | yes |
+
+### Commands that ask for input
+
+`run_shell_command` with `interactive: true` starts the command in the
+background with its input attached: a REPL, an installer's questions, a
+`git rebase` asking what to do. The model types with `bash_input` and reads
+with `bash_output`, then stops it with `kill_bash` or lets it end.
+
+On Linux and macOS the command runs on a pseudo-terminal, as its controlling
+terminal: it sees a TTY, so prompts that read from `/dev/tty` and programs that
+behave differently without a terminal work, and `ctrl_c` interrupts it. On
+Windows its input is a pipe: most prompts that read standard input work, but a
+program that needs a console won't, and only `ctrl_d` (end of input) is
+available; stop it with `kill_bash`.
+
+Each `bash_input` is approved like a shell command. Approving it for the rest
+of the session lets the model type anything into the command, so for a shell
+(`bash`, `cmd`) that is the same as approving every command. Text typed is
+checked against `blocked_commands`.
 
 ### Parallel tool calls
 

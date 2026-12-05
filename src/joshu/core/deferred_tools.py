@@ -22,12 +22,14 @@ from joshu.core.tool_registry import ToolSpec
 DEFER_THRESHOLD = 1500  # estimated tokens of MCP tool definitions per request
 LOAD_TOOLS = "load_tools"
 # Built-in tools needed rarely enough to load on demand
-# (bash_output and kill_bash load by themselves when a background command starts)
+# (bash_output and kill_bash load by themselves when a background command starts,
+# bash_input when an interactive one does)
 DEFERRED_BUILTINS = {
     "web_fetch",
     "web_search",
     "bash_output",
     "kill_bash",
+    "bash_input",
     "multi_edit",
     "apply_patch",
     "notebook_edit",
