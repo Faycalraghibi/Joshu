@@ -10,6 +10,7 @@ Provides controlled shell command execution with:
 
 from __future__ import annotations
 
+import collections
 import functools
 import logging
 import os
@@ -400,6 +401,24 @@ _detachable = False
 _detach_requested = threading.Event()
 _foreground_running = threading.Event()
 _detach_wake = threading.Event()
+# The last lines the foreground command printed, shown under the spinner
+LIVE_TAIL_LINES = 4
+LIVE_LINE_CHARS = 300
+_live_tail: "collections.deque[str]" = collections.deque(maxlen=LIVE_TAIL_LINES)
+_live_lock = threading.Lock()
+
+
+def foreground_tail() -> List[str]:
+    """The last few non-empty lines of the running foreground command (interactive mode)."""
+    with _live_lock:
+        return list(_live_tail)
+
+
+def _show_live(chunk: str) -> None:
+    line = strip_ansi_codes(chunk).rstrip()
+    if line.strip():
+        with _live_lock:
+            _live_tail.append(line[:LIVE_LINE_CHARS])
 
 
 def set_detachable(enabled: bool) -> None:
@@ -447,6 +466,8 @@ def run_detachable(
                 if sink:
                     sink[0].write(chunk.encode("utf-8", "replace"))
                     sink[0].flush()
+            if not sink:
+                _show_live(chunk)
         stream.close()
 
     args, use_shell = _command_line(command, cwd)
@@ -466,6 +487,8 @@ def run_detachable(
         )
     except Exception as e:
         return {"success": False, "error": str(e), "exit_code": -1, "command": command}
+    with _live_lock:
+        _live_tail.clear()
     readers = [
         threading.Thread(target=drain, args=(process.stdout, "stdout"), daemon=True),
         threading.Thread(target=drain, args=(process.stderr, "stderr"), daemon=True),
@@ -504,6 +527,8 @@ def run_detachable(
     finally:
         _foreground_running.clear()
         _detach_requested.clear()
+        with _live_lock:
+            _live_tail.clear()
     for reader in readers:
         reader.join(timeout=5)
     stdout, stderr = "".join(buffers["stdout"]), "".join(buffers["stderr"])
