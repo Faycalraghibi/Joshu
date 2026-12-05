@@ -23,7 +23,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from uuid import uuid4
 
 from joshu.core.secrets import child_environment
@@ -102,6 +102,10 @@ class ProcessInfo:
     # stdout and stderr go to this file, so output can be read while it runs
     log_path: Optional[Path] = None
     read_offset: int = 0
+    # Started with interactive=true: bash_input writes to it
+    send_input: Optional[Callable[[bytes], None]] = None
+    close_input: Optional[Callable[[], None]] = None
+    terminal: bool = False  # a pseudo-terminal (Linux, macOS), else pipes
 
 
 # Background process registry
@@ -603,10 +607,73 @@ def _kill_process_tree(process: Any) -> None:
         process.kill()
 
 
+def _start_in_terminal(
+    args: Union[str, List[str]],
+    use_shell: bool,
+    cwd: Optional[str],
+    env: Dict[str, str],
+    log_path: Path,
+) -> Tuple[subprocess.Popen, Callable[[bytes], None], Callable[[], None]]:
+    """Start the command on a pseudo-terminal (POSIX); its output is copied to the log."""
+    import fcntl
+    import pty
+    import termios
+
+    master, slave = pty.openpty()
+
+    def controlling_terminal() -> None:  # runs in the child: own session, the pty as its tty
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    try:
+        process = subprocess.Popen(
+            args,
+            shell=use_shell,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            cwd=cwd,
+            env=env,
+            preexec_fn=controlling_terminal,
+        )
+    finally:
+        os.close(slave)
+    log = open(log_path, "wb")
+
+    def pump() -> None:
+        try:
+            while True:
+                data = os.read(master, 4096)
+                if not data:
+                    break
+                log.write(data)
+                log.flush()
+        except OSError:
+            pass  # EIO: the command closed the terminal
+        finally:
+            log.close()
+
+    threading.Thread(target=pump, name="joshu-pty", daemon=True).start()
+
+    def close() -> None:
+        try:
+            os.close(master)
+        except OSError:
+            pass
+
+    return process, lambda data: _write_all(master, data), close
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    while data:
+        data = data[os.write(fd, data) :]
+
+
 def start_background_process(
     command: str,
     cwd: Optional[str] = None,
     env: Optional[Dict[str, str]] = None,
+    interactive: bool = False,
 ) -> Dict[str, Any]:
     """
     Start a command as a background process.
@@ -615,6 +682,8 @@ def start_background_process(
         command: Command string to execute
         cwd: Working directory
         env: Environment variables
+        interactive: Attach an input (a pseudo-terminal on POSIX, a pipe on
+            Windows) that bash_input writes to
 
     Returns:
         Dictionary with process info
@@ -638,17 +707,34 @@ def start_background_process(
         process_id = str(uuid4())[:8]
         log_path = Path(tempfile.gettempdir()) / f"joshu-bg-{process_id}.log"
         args, use_shell = _command_line(command, cwd)
-        with open(log_path, "wb") as log:
-            process = subprocess.Popen(
-                args,
-                shell=use_shell,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                cwd=cwd,
-                env=process_env,
-                **NEW_GROUP,
+        send_input: Optional[Callable[[bytes], None]] = None
+        close_input: Optional[Callable[[], None]] = None
+        terminal = interactive and os.name != "nt"
+        if terminal:
+            process, send_input, close_input = _start_in_terminal(
+                args, use_shell, cwd, process_env, log_path
             )
+        else:
+            with open(log_path, "wb") as log:
+                process = subprocess.Popen(
+                    args,
+                    shell=use_shell,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.PIPE if interactive else subprocess.DEVNULL,
+                    cwd=cwd,
+                    env=process_env,
+                    **NEW_GROUP,
+                )
+            if interactive:
+                pipe = process.stdin
+                assert pipe is not None
+
+                def send_input(data: bytes) -> None:
+                    pipe.write(data)
+                    pipe.flush()
+
+                close_input = pipe.close
 
         info = ProcessInfo(
             process_id=process_id,
@@ -657,17 +743,27 @@ def start_background_process(
             started_at=datetime.now().isoformat(),
             process=process,
             log_path=log_path,
+            send_input=send_input,
+            close_input=close_input,
+            terminal=terminal,
         )
         _background_processes[process_id] = info
 
         logger.info(f"Started background process {process_id}: {command}")
 
+        message = f"Background process started with ID: {process_id}"
+        if interactive:
+            message += (
+                ". Type into it with bash_input"
+                + ("" if terminal else " (input is a pipe, not a terminal)")
+                + "; read with bash_output."
+            )
         return {
             "success": True,
             "process_id": process_id,
             "pid": process.pid,
             "command": command,
-            "message": f"Background process started with ID: {process_id}",
+            "message": message,
         }
 
     except Exception as e:
@@ -765,6 +861,11 @@ def stop_background_process(process_id: str) -> Dict[str, Any]:
         }
 
     info = _background_processes[process_id]
+    if info.close_input is not None:
+        try:
+            info.close_input()
+        except OSError:
+            pass
     if info.process.poll() is not None:
         del _background_processes[process_id]
         _remove_log(info)
@@ -835,6 +936,12 @@ def multiline_error(command: str) -> Optional[str]:
                 "type": "boolean",
                 "description": "Run as background process (default: false)",
             },
+            "interactive": {
+                "type": "boolean",
+                "description": "For commands that ask questions or wait for input (REPLs, "
+                "prompts, installers): runs in the background with input attached; type "
+                "into it with bash_input, read it with bash_output (default: false)",
+            },
         },
         "required": ["command"],
     },
@@ -846,6 +953,7 @@ def run_shell_command_tool(
     timeout: int = DEFAULT_TIMEOUT,
     working_directory: Optional[str] = None,
     background: bool = False,
+    interactive: bool = False,
 ) -> Dict[str, Any]:
     """
     Execute a shell command.
@@ -873,8 +981,8 @@ def run_shell_command_tool(
 
     # The model picks the timeout: within reason (use background for longer)
     timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
-    if background:
-        return start_background_process(command, cwd=working_directory)
+    if background or interactive:
+        return start_background_process(command, cwd=working_directory, interactive=interactive)
     if _detachable:
         return run_detachable(command, timeout=timeout, cwd=working_directory)
     return run_shell_command(command, timeout=timeout, cwd=working_directory)
@@ -959,6 +1067,104 @@ def wait_for_output(
         if time.monotonic() - started >= timeout:
             return time.monotonic() - started, False
         time.sleep(0.2)
+
+
+# Control keys bash_input can send to a terminal
+KEYS = {"ctrl_c": b"\x03", "ctrl_d": b"\x04", "ctrl_z": b"\x1a", "escape": b"\x1b", "tab": b"\t"}
+INPUT_SETTLE = 0.4  # output quiet this long after input: the command is waiting again
+MAX_INPUT_WAIT = 30
+
+
+@register_tool(
+    name="bash_input",
+    description=(
+        "Type into a command started with run_shell_command(interactive=true): `text`, then "
+        "Enter (unless enter=false), or a control `key`. Returns the output that follows, "
+        "waiting up to `wait` seconds (default 2) for it to settle."
+    ),
+    parameters={
+        "type": "object",
+        "properties": {
+            "process_id": {"type": "string"},
+            "text": {"type": "string", "description": "What to type"},
+            "enter": {
+                "type": "boolean",
+                "description": "Press Enter after the text (default true)",
+            },
+            "key": {"type": "string", "enum": sorted(KEYS)},
+            "wait": {"type": "integer", "description": "Seconds to wait for output (default 2)"},
+        },
+        "required": ["process_id"],
+    },
+    enabled=True,
+    requires_approval=True,  # what's typed can run commands, like run_shell_command
+)
+def bash_input_tool(
+    process_id: str,
+    text: str = "",
+    enter: bool = True,
+    key: Optional[str] = None,
+    wait: int = 2,
+) -> Dict[str, Any]:
+    info = _background_processes.get(process_id)
+    if info is None:
+        return {"success": False, "error": f"Process not found: {process_id}"}
+    if info.send_input is None:
+        return {
+            "success": False,
+            "error": "This command has no input: start it with run_shell_command(interactive=true)",
+        }
+    if info.process.poll() is not None:
+        result = get_process_status(process_id)
+        result["success"] = False
+        result["error"] = "The command has ended"
+        return result
+    if text:
+        allowed, reason = is_command_allowed(text)
+        if not allowed:
+            return {"success": False, "error": f"Input not allowed: {reason}"}
+    if key is not None and key not in KEYS:
+        return {"success": False, "error": f"key must be one of: {', '.join(sorted(KEYS))}"}
+
+    if key is not None and not info.terminal:
+        if key == "ctrl_d" and info.close_input is not None:
+            info.close_input()  # end of input, for a pipe
+            info.send_input = None
+        else:
+            return {
+                "success": False,
+                "error": f"{key} needs a terminal (Windows commands get a pipe); "
+                "use kill_bash to stop the command",
+            }
+    else:
+        data = text.encode("utf-8")
+        if key is None and enter:
+            data += b"\r" if info.terminal else b"\n"
+        elif key is not None:
+            data += KEYS[key]
+        try:
+            if data:
+                info.send_input(data)
+        except (OSError, ValueError) as e:
+            return {"success": False, "error": f"Could not write to the command: {e}"}
+    _wait_for_quiet(info, min(max(0, int(wait)), MAX_INPUT_WAIT))
+    return get_process_status(process_id)
+
+
+def _wait_for_quiet(info: ProcessInfo, timeout: float) -> None:
+    """Wait until the command's output stops growing for a moment, it ends, or `timeout` passes."""
+    deadline = time.monotonic() + timeout
+    size, changed_at = -1, time.monotonic()
+    while time.monotonic() < deadline and info.process.poll() is None:
+        try:
+            now_size = info.log_path.stat().st_size if info.log_path is not None else 0
+        except OSError:
+            now_size = 0
+        if now_size != size:
+            size, changed_at = now_size, time.monotonic()
+        elif now_size > info.read_offset and time.monotonic() - changed_at >= INPUT_SETTLE:
+            return
+        time.sleep(0.05)
 
 
 @register_tool(

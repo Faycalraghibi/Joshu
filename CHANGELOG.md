@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `run_shell_command(interactive: true)` and a `bash_input` tool, for commands that ask for input (a pseudo-terminal on Linux and macOS, a pipe on Windows).
 - Interactive mode shows the last lines a running shell command prints, live, under the working line.
 - `code_nav` gains `implementation`, `type_definition`, `symbols`, `workspace_symbols` and `rename` (returned as an `apply_patch` patch), and language servers for C/C++, Java, C#, Ruby and PHP are found on PATH.
 - Built-in `bedrock` (Claude in Amazon Bedrock, bearer key), `google-cloud` (Claude Models on Google Cloud, gcloud access token) and `azure` (Azure OpenAI v1) providers. Providers can use `${VAR}` in `base_url`, get their key from `api_key_command` (refreshed after `api_key_ttl`), and send it as a bearer token (`auth: bearer`).
