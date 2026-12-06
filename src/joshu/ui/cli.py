@@ -453,29 +453,44 @@ def sessions(
         False, "--all", "-a", help="Show sessions from every directory, not just this one."
     ),
     limit: int = typer.Option(20, "--limit", "-n", help="Number of sessions to show."),
+    search: Optional[str] = typer.Option(
+        None, "--search", "-s", help="Only sessions whose title or messages contain these words."
+    ),
 ) -> None:
     """List saved agent sessions (resume one with `joshu run --resume <id>`)."""
     from pathlib import Path
 
     from rich.table import Table
 
-    from joshu.core.sessions import list_sessions
+    from joshu.core.sessions import list_sessions, search_sessions
 
-    infos = list_sessions(None if all_dirs else Path.cwd(), limit=limit)
+    where_dir = None if all_dirs else Path.cwd()
+    snippets: Dict[str, str] = {}
+    if search:
+        matches = search_sessions(search, where_dir, limit=limit)
+        infos = [m.info for m in matches]
+        snippets = {m.info.id: m.snippet for m in matches}
+    else:
+        infos = list_sessions(where_dir, limit=limit)
     if not infos:
+        what = f" mentioning '{search}'" if search else ""
         where = "" if all_dirs else " in this directory (try --all)"
-        console.print(f"[yellow]No saved sessions{where}.[/yellow]")
+        console.print(f"[yellow]No saved sessions{what}{where}.[/yellow]")
         return
 
-    table = Table(title="Saved sessions")
-    table.add_column("Id")
+    table = Table(title=f"Saved sessions mentioning '{search}'" if search else "Saved sessions")
+    table.add_column("Id", no_wrap=True)  # copied to resume: never split
     table.add_column("Updated")
     table.add_column("Messages", justify="right")
     table.add_column("First request")
+    if search:
+        table.add_column("Found")
     if all_dirs:
         table.add_column("Directory")
     for info in infos:
         row = [info.id, info.updated_at.replace("T", " "), str(info.message_count), info.title]
+        if search:
+            row.append(snippets.get(info.id, ""))
         if all_dirs:
             row.append(info.cwd)
         table.add_row(*row)
