@@ -156,6 +156,59 @@ def list_sessions(cwd: Optional[Path] = None, limit: int = 20) -> List[SessionIn
     return infos[:limit]
 
 
+@dataclass
+class SessionMatch:
+    """A saved session found by search_sessions, with where the words were found."""
+
+    info: SessionInfo
+    snippet: str
+    hits: int
+
+
+SNIPPET_WIDTH = 100
+
+
+def search_sessions(query: str, cwd: Optional[Path] = None, limit: int = 20) -> List[SessionMatch]:
+    """
+    Saved sessions whose title or messages contain every word of `query`
+    (case-insensitive), most recently updated first; only those for `cwd` if given.
+    """
+    words = [w.lower() for w in query.split()]
+    if not words:
+        return []
+    found: List[SessionMatch] = []
+    for info in list_sessions(cwd, limit=100_000):
+        try:
+            messages = load_session(info.id)["messages"]
+        except SessionError:
+            continue
+        texts = [info.title] + [
+            message_text(m.get("content"))
+            for m in messages
+            if m.get("role") in ("user", "assistant") and m.get("content")
+        ]
+        lowered = [t.lower() for t in texts]
+        if not all(any(w in t for t in lowered) for w in words):
+            continue
+        hits = sum(t.count(w) for t in lowered for w in words)
+        found.append(SessionMatch(info, _snippet(texts, lowered, words[0]), hits))
+        if len(found) >= limit:
+            break
+    return found
+
+
+def _snippet(texts: List[str], lowered: List[str], word: str) -> str:
+    """The text around the first place `word` appears, on one line."""
+    for text, low in zip(texts, lowered):
+        at = low.find(word)
+        if at < 0:
+            continue
+        start = max(0, at - SNIPPET_WIDTH // 3)
+        piece = " ".join(text[start : start + SNIPPET_WIDTH].split())
+        return ("…" if start else "") + piece + ("…" if start + SNIPPET_WIDTH < len(text) else "")
+    return ""
+
+
 def latest_session(cwd: Path) -> Optional[SessionInfo]:
     """The most recently updated session started in `cwd`."""
     sessions = list_sessions(cwd, limit=1)

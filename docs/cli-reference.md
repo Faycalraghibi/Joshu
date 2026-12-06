@@ -209,6 +209,7 @@ List saved agent sessions (resume with `--resume <id>` or `--continue`):
 ```bash
 joshu sessions
 joshu sessions --all
+joshu sessions --search "oauth callback" --all   # title or messages contain every word
 ```
 
 ---

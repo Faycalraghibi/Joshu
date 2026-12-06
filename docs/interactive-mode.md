@@ -88,7 +88,7 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 | `/compact [focus]` | Summarize the conversation to free context, optionally saying what to keep |
 | `/rewind [n]` | Go back to an earlier request (a menu; or drop the last n) and restore the files the agent changed since. Also Esc Esc on an empty prompt |
 | `/undo` | Revert the file edits of the last request |
-| `/resume [id]` | List saved conversations here, or continue one |
+| `/resume [id \| words]` | List saved conversations here, continue one, or find the ones mentioning words |
 | `/export [file]` | Save the conversation as Markdown |
 | `/session [list\|switch <id>\|delete <id>]` | Manage saved sessions |
 

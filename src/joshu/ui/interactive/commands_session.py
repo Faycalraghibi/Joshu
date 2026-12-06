@@ -13,6 +13,11 @@ from rich.text import Text
 from joshu.ui.theme import current_theme, style
 
 
+def _looks_like_id(text: str) -> bool:
+    """A session id or a prefix of one: one word of at least 4 hex digits."""
+    return len(text) >= 4 and all(c in "0123456789abcdef" for c in text.lower())
+
+
 def _console():
     from joshu.ui import display
 
@@ -114,15 +119,28 @@ class SessionCommands:
         return self.handle_resume_command(f"/resume {arg}".strip())
 
     def handle_resume_command(self, command: str) -> bool:
-        """/resume lists recent sessions here; /resume <id> continues one."""
+        """
+        /resume lists recent sessions here; /resume <id> continues one;
+        /resume <words> lists the sessions that mention them.
+        """
         from pathlib import Path
 
-        from joshu.core.sessions import list_sessions
+        from joshu.core.sessions import SessionError, list_sessions, load_session
 
         parts = command.split(maxsplit=1)
         if len(parts) == 2:
-            self.interactive_mode.resume_session(parts[1].strip())
-            return True
+            argument = parts[1].strip()
+            if _looks_like_id(argument):
+                try:
+                    load_session(argument)
+                except SessionError as e:
+                    if "several" in str(e):
+                        self.interactive_mode._show_message(str(e))
+                        return True
+                else:
+                    self.interactive_mode.resume_session(argument)
+                    return True
+            return self._search_sessions(argument)
 
         infos = list_sessions(Path.cwd(), limit=10)
         if not infos:
@@ -132,6 +150,32 @@ class SessionCommands:
         for info in infos:
             updated = info.updated_at.replace("T", " ")
             lines.append(f"  {info.id}  {updated}  {info.message_count:>3} msgs  {info.title[:60]}")
+        self.interactive_mode._show_message("\n".join(lines))
+        return True
+
+    def _search_sessions(self, query: str) -> bool:
+        """/resume <words>: sessions mentioning them, here first, else everywhere."""
+        from pathlib import Path
+
+        from joshu.core.sessions import search_sessions
+
+        found = search_sessions(query, Path.cwd(), limit=10)
+        everywhere = not found
+        if everywhere:
+            found = search_sessions(query, None, limit=10)
+        if not found:
+            self.interactive_mode._show_message(f"No saved session mentions '{query}'.")
+            return True
+        where = "in any directory" if everywhere else "here"
+        lines = [f"Sessions mentioning '{query}' {where} (resume with /resume <id>):"]
+        for match in found:
+            info = match.info
+            updated = info.updated_at.replace("T", " ")[:16]
+            lines.append(f"  {info.id}  {updated}  {info.title[:50]}")
+            if everywhere:
+                lines.append(f"      {info.cwd}")
+            if match.snippet:
+                lines.append(f"      {match.snippet}")
         self.interactive_mode._show_message("\n".join(lines))
         return True
 

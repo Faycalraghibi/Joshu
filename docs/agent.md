@@ -294,7 +294,10 @@ joshu interactive --continue
 ```
 
 In interactive mode, `/resume` lists recent sessions and `/resume <id>`
-continues one. A unique prefix of the id is enough. Headless JSON output
+continues one. A unique prefix of the id is enough. `/resume <words>` lists the
+sessions whose title or messages contain all the words (this directory's first,
+else every directory's), with where they were found; `joshu sessions --search
+"<words>"` does the same from the shell. Headless JSON output
 includes `session_id`, so scripts can continue a conversation across calls.
 
 ## Custom commands
@@ -712,7 +715,7 @@ sub-agents are included.
 - `/memory`, `/memory forget <name>`: the agent's saved memories
 - `/skills`, `/<skill> [request]`: list skills, run one
 - `/cost`: tokens and cost of the conversation
-- `/resume [id]`: list saved sessions, or continue one
+- `/resume [id | words]`: list saved sessions, continue one, or find those mentioning words
 - `/commands`, `/agents`: list custom commands and sub-agents
 - `/reset`: start a new agent conversation
 - Esc or Ctrl+C: interrupt the current task; the conversation stays usable.

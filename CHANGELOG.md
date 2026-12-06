@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Search past sessions: `/resume <words>` and `joshu sessions --search`, matching titles and messages.
 - Alt+V attaches the clipboard's image in the full-screen interface too.
 - `~/.joshu/keybindings.json` rebinds the newline, editor, image paste, mode cycle, tool output, clear screen and background keys in both interfaces.
 - Web search providers: Brave, Tavily, Exa and SearXNG besides DuckDuckGo (`web_search_provider`, `searxng_url`); `auto` picks one from the keys that are set.
