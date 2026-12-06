@@ -223,6 +223,8 @@ A name can be chosen by whoever writes the server's config, so list
 | `web_search_enabled` | boolean | `true` | Enable web search |
 | `web_search_max_results` | integer | `5` | Default max search results |
 | `web_search_timeout` | integer | `10` | Search timeout in seconds |
+| `web_search_provider` | string | `auto` | `duckduckgo`, `brave`, `tavily`, `exa`, `searxng` or `auto` (see [Web Search](web-search.md#providers)) |
+| `searxng_url` | string | `""` | Your SearXNG instance, for `web_search_provider: searxng` (or set `SEARXNG_URL`) |
 
 ### MCP servers
 

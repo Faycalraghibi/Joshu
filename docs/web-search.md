@@ -1,11 +1,11 @@
 # Web Search
 
-Joshu includes built-in web search functionality that allows you to search the internet directly from the command line or interactive mode, powered by DuckDuckGo.
+Joshu includes built-in web search functionality that allows you to search the internet directly from the command line or interactive mode. It uses DuckDuckGo by default, or Brave, Tavily, Exa or your own SearXNG instance.
 
 ## Features
 
-- **Privacy-focused**: Uses DuckDuckGo for private, anonymous searches
-- **No API key required**: Works out of the box without registration
+- **No API key required**: DuckDuckGo works out of the box without registration
+- **Other providers**: Brave, Tavily, Exa (API keys) or SearXNG (self-hosted)
 - **CLI and Interactive**: Available both as a command and in interactive mode
 - **Configurable**: Control results count, timeouts, and enable/disable
 - **Rich formatting**: Beautiful terminal output with result highlighting
@@ -92,6 +92,24 @@ $ joshu interactive
 🔍 Searching for: FastAPI vs Flask performance
 ✓ Found 5 results...
 ```
+
+## Providers
+
+| `web_search_provider` | Needs |
+|---|---|
+| `duckduckgo` | nothing (the `ddgs` package) |
+| `brave` | `BRAVE_SEARCH_API_KEY` (or `BRAVE_API_KEY`) |
+| `tavily` | `TAVILY_API_KEY` |
+| `exa` | `EXA_API_KEY` |
+| `searxng` | `searxng_url` (or `SEARXNG_URL`): your instance, with `json` in `search.formats` of its `settings.yml` |
+| `auto` (default) | SearXNG when its URL is set, else the first of Brave, Tavily and Exa with a key, else DuckDuckGo |
+
+```yaml
+web_search_provider: searxng
+searxng_url: http://localhost:8888
+```
+
+Paid providers bill each search to your account. Results show the provider used.
 
 ## Configuration
 
@@ -277,14 +295,14 @@ DuckDuckGo may rate-limit excessive requests. If you encounter this:
 
 ### Privacy Features
 
-- **No tracking**: DuckDuckGo doesn't track your searches
-- **No API keys**: No account or registration required
+- **No API keys** with DuckDuckGo or SearXNG
 - **No storage**: Search results are not stored locally
-- **Direct queries**: Searches go directly to DuckDuckGo
+- **Direct queries**: Searches go directly to the provider
 
 ### Data Usage
 
-- Search queries are sent to DuckDuckGo servers
+- Search queries are sent to the provider's servers (DuckDuckGo, Brave, Tavily,
+  Exa, or your SearXNG instance), under that provider's privacy terms
 - Results are fetched and displayed immediately
 - No persistent storage of search history
 - No analytics or tracking within Joshu

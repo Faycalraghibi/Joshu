@@ -46,6 +46,9 @@ DEFAULT_CONFIG = {
     "web_search_enabled": True,
     "web_search_max_results": 5,
     "web_search_timeout": 10,
+    # auto, duckduckgo, brave, tavily, exa or searxng
+    "web_search_provider": "auto",
+    "searxng_url": "",
     # MCP Server settings
     "mcp_enabled": True,
     "defer_mcp_tools": "auto",
@@ -236,6 +239,8 @@ class JoshuConfig:
     web_search_enabled: bool = True
     web_search_max_results: int = 5
     web_search_timeout: int = 10
+    web_search_provider: str = "auto"
+    searxng_url: str = ""
     # MCP Server settings
     mcp_enabled: bool = True
     defer_mcp_tools: str = "auto"
