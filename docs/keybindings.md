@@ -44,3 +44,35 @@ busy indicator on the tab or taskbar while a request runs.
 vi editing: `Esc` for NORMAL mode, then the usual motions and edits (`h` `l`
 `w` `b` `0` `$`, `x` `dw` `dd` `cw`, `u` to undo, `i` `a` `A` to insert, `v`
 to select). The prompt shows `N` in NORMAL mode.
+
+## Changing keys
+
+`~/.joshu/keybindings.json` maps actions to keys, in both the default and the
+full-screen interface:
+
+```json
+{
+  "editor": "ctrl+x ctrl+e",
+  "paste_image": ["alt+v", "f6"],
+  "clear_screen": null
+}
+```
+
+| Action | Default | Does |
+|---|---|---|
+| `newline` | `alt+enter` | Insert a new line |
+| `editor` | `ctrl+g` | Write the prompt in your editor |
+| `paste_image` | `alt+v` | Attach the image in the clipboard |
+| `cycle_mode` | `shift+tab` | Cycle permission modes |
+| `show_output` | `ctrl+o` | Show tool output in full |
+| `clear_screen` | `ctrl+l` | Clear the screen |
+| `background` | `ctrl+b` | Move the running shell command to the background (full-screen interface) |
+
+Write keys as `ctrl+x`, `alt+x`, `shift+tab`, `f1` to `f24`, `pageup`, `home`,
+... A space separates the keys of a chord (`ctrl+x ctrl+e`); a list gives an
+action several keys; `null` leaves it without one. A mistake in the file is
+shown under the prompt and that action keeps its default.
+
+Enter, Ctrl+C, Ctrl+D, Esc and the arrow keys keep their meaning. In the
+default interface, Ctrl+B and Ctrl+O while a request runs are read by the
+working line and can't be changed.

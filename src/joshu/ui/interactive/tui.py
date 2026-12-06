@@ -477,7 +477,10 @@ class ResponsiveTUI:
     # --------------------------------------------------------- key bindings
 
     def _build_key_bindings(self) -> KeyBindings:
+        from .keybindings import bind, configured_keys, paste_image_into
+
         kb = KeyBindings()
+        keys = configured_keys(self.mode)
 
         @kb.add("enter")
         def _(event):
@@ -519,9 +522,14 @@ class ResponsiveTUI:
                     pass
             buf.auto_down(count=event.arg)
 
-        @kb.add("escape", "enter")
+        @bind(kb, keys, "newline")
         def _(event):
             self.input_buffer.insert_text("\n")
+
+        @bind(kb, keys, "paste_image")
+        def _(event):
+            self.mode.notice = paste_image_into(self.input_buffer)
+            self.invalidate()
 
         @kb.add("tab")
         def _(event):
@@ -531,7 +539,7 @@ class ResponsiveTUI:
             else:
                 buf.start_completion(select_first=False)
 
-        @kb.add("s-tab")
+        @bind(kb, keys, "cycle_mode")
         def _(event):
             self.mode.cycle_mode()
             self.mode.notice = ""
@@ -599,7 +607,7 @@ class ResponsiveTUI:
                 return
             self.mode._last_esc = now
 
-        @kb.add("c-o")
+        @bind(kb, keys, "show_output")
         def _(event):
             ui = getattr(self.mode, "agent_ui", None)
             if ui is None:
@@ -611,16 +619,16 @@ class ResponsiveTUI:
             else:
                 ui.show_expanded()
 
-        @kb.add("c-b")
+        @bind(kb, keys, "background")
         def _(event):
             if self._busy:
                 self.mode._move_to_background()
 
-        @kb.add("c-g")
+        @bind(kb, keys, "editor")
         def _(event):
             run_in_terminal(lambda: open_in_editor(self.input_buffer))
 
-        @kb.add("c-l")
+        @bind(kb, keys, "clear_screen")
         def _(event):
             self.clear_transcript()
 
