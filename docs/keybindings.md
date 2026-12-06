@@ -32,10 +32,11 @@ Press `?` on an empty prompt to see these in the terminal.
 | `Ctrl+O` | Show tool output in full from now on (press again to fold it) |
 | typing | Edits the input box under the working line (`←`/`→`, `Home`/`End`, `Ctrl+U`) |
 
-When a request runs 20 seconds or more, you get a desktop notification (in
-iTerm2, WezTerm, Ghostty and kitty) or the terminal bell when it finishes or
-needs your approval (`notifications: off` to disable, `notify_after_seconds`
-to change the time). Windows Terminal, ConEmu, Ghostty and WezTerm also show a
+When a request runs 20 seconds or more, you get a desktop notification when it
+finishes or needs your approval: the terminal's own in iTerm2, WezTerm, Ghostty
+and kitty, and elsewhere the system's (a toast on Windows, Notification Center
+on macOS, `notify-send` on Linux). `notifications: terminal`, `system`, `bell`
+or `off` changes that, `notify_after_seconds` the time. Windows Terminal, ConEmu, Ghostty and WezTerm also show a
 busy indicator on the tab or taskbar while a request runs.
 
 ## Vim mode

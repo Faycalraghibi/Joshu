@@ -100,6 +100,14 @@ def _isolated_joshu_home(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _no_system_notifications(monkeypatch):
+    """Long requests in tests must not pop real desktop notifications."""
+    from joshu.ui import terminal_features
+
+    monkeypatch.setattr(terminal_features, "send_system_notification", lambda *a, **k: False)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_config(monkeypatch, tmp_path):
     """Point the global config manager at a temp file so tests never write config/config.yaml."""
     from joshu.core import config as config_module
