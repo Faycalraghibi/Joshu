@@ -893,9 +893,11 @@ class ConsoleAgentUI(AgentEvents):
 
     def notify(self, message: str = "Joshu finished") -> None:
         """
-        Tell the user a request that ran a while finished or needs an answer:
-        a desktop notification where the terminal supports one (`notifications`:
-        auto or desktop), the terminal bell (`bell`), or nothing (`off`).
+        Tell the user a request that ran a while finished or needs an answer.
+        `notifications`: auto (the terminal's notification where it has one,
+        else the system's), terminal (only the terminal's), system (only the
+        system's: a toast on Windows, Notification Center on macOS,
+        notify-send on Linux), bell, or off.
         """
         if self._request_started is None or not self.console.is_terminal or self.quiet:
             return
@@ -907,15 +909,22 @@ class ConsoleAgentUI(AgentEvents):
             config.get("notify_after_seconds", 20) or 0
         ):
             return
-        from joshu.ui.terminal_features import notification_sequence
+        from joshu.ui.terminal_features import (
+            notification_sequence,
+            send_system_notification,
+        )
 
         # The bell only when asked for: in most terminals it is just a beep
         if mode == "bell":
             self._write_control("\a")
             return
-        desktop = notification_sequence(message)
-        if desktop:
-            self._write_control(desktop)
+        if mode != "system":
+            desktop = notification_sequence(message)
+            if desktop:
+                self._write_control(desktop)
+                return
+        if mode in ("auto", "desktop", "system"):
+            send_system_notification(message)
 
     def _write_control(self, sequence: str) -> None:
         """Write an escape sequence straight to the terminal (not through rich)."""
