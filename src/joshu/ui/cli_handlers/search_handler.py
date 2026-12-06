@@ -1,6 +1,6 @@
 """
 Search command handler for Joshu CLI.
-Provides web search functionality through DuckDuckGo.
+Provides web search through the configured provider (DuckDuckGo by default).
 """
 
 from __future__ import annotations

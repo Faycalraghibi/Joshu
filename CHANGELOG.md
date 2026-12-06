@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Web search providers: Brave, Tavily, Exa and SearXNG besides DuckDuckGo (`web_search_provider`, `searxng_url`); `auto` picks one from the keys that are set.
 - `search_file_content` uses ripgrep when installed and gains `output_mode` (`content`, `files`, `count`), `context` lines and `multiline` patterns.
 - `run_shell_command(interactive: true)` and a `bash_input` tool, for commands that ask for input (a pseudo-terminal on Linux and macOS, a pipe on Windows).
 - Interactive mode shows the last lines a running shell command prints, live, under the working line.
