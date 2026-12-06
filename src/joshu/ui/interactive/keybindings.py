@@ -41,12 +41,48 @@ def open_in_editor(buffer) -> None:
     buffer.open_in_editor(validate_and_handle=False)
 
 
+def paste_image_into(buffer) -> str:
+    """Attach the clipboard's image to the input (Alt+V); returns the notice to show."""
+    from joshu.ui.clipboard import ClipboardError, grab_clipboard_image, image_reference
+
+    try:
+        path = grab_clipboard_image()
+    except ClipboardError as e:
+        return str(e)
+    if path is None:
+        return "No image in the clipboard"
+    buffer.insert_text(image_reference(path))
+    return ""
+
+
+def configured_keys(interactive_mode):
+    """The keys for each rebindable action (keybindings.json), noting problems once."""
+    from .key_config import load_keybindings
+
+    bindings, problems = load_keybindings()
+    if problems:
+        interactive_mode.notice = "keybindings.json: " + "; ".join(problems)
+    return bindings
+
+
+def bind(kb, bindings, action: str, **options):
+    """Decorator: bind a handler to every key the action has (none when unbound)."""
+
+    def register(handler):
+        for keys in bindings.get(action, []):
+            kb.add(*keys, **options)(handler)
+        return handler
+
+    return register
+
+
 def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
     """Create key bindings for interactive mode."""
     if not PROMPT_TOOLKIT_AVAILABLE:
         return None
 
     kb = KeyBindings()
+    keys = configured_keys(interactive_mode)
     vim_enabled = Condition(lambda: bool(getattr(interactive_mode, "vim_enabled", False)))
 
     @kb.add("c-c")
@@ -74,7 +110,7 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
         else:
             event.app.exit(exception=EOFError)
 
-    @kb.add("escape", "enter")
+    @bind(kb, keys, "newline")
     def _(event):
         """Alt+Enter (or Shift+Enter set up with /terminal-setup) inserts a new line."""
         event.current_buffer.insert_text("\n")
@@ -90,41 +126,25 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
         buffer.delete_before_cursor(1)
         buffer.insert_text("\n")
 
-    @kb.add("c-g")
+    @bind(kb, keys, "editor")
     def _(event):
         """Ctrl+G: write the prompt in your editor."""
         open_in_editor(event.current_buffer)
 
-    @kb.add("escape", "v")
+    @bind(kb, keys, "paste_image")
     def _(event):
         """Alt+V: attach the image in the clipboard."""
-        from joshu.ui.clipboard import (
-            ClipboardError,
-            grab_clipboard_image,
-            image_reference,
-        )
-
-        try:
-            path = grab_clipboard_image()
-        except ClipboardError as e:
-            interactive_mode.notice = str(e)
-            event.app.invalidate()
-            return
-        if path is None:
-            interactive_mode.notice = "No image in the clipboard"
-        else:
-            event.current_buffer.insert_text(image_reference(path))
-            interactive_mode.notice = ""
+        interactive_mode.notice = paste_image_into(event.current_buffer)
         event.app.invalidate()
 
-    @kb.add("s-tab")
+    @bind(kb, keys, "cycle_mode")
     def _(event):
         """Shift+Tab cycles default -> accept edits -> auto -> plan (see cycle_mode)."""
         interactive_mode.cycle_mode()
         interactive_mode.notice = ""
         event.app.invalidate()
 
-    @kb.add("c-o")
+    @bind(kb, keys, "show_output")
     def _(event):
         """Ctrl+O: the last request's tool output in full."""
         ui = getattr(interactive_mode, "agent_ui", None)
@@ -150,7 +170,7 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
         """Down on an empty prompt while background shells exist: the shells viewer."""
         event.app.exit(result="/bashes")
 
-    @kb.add("c-l")
+    @bind(kb, keys, "clear_screen")
     def _(event):
         """Ctrl+L clears the screen, keeping what you typed."""
         event.app.renderer.clear()
