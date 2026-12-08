@@ -19,6 +19,19 @@ Definitions live in `.joshu/agents/` in the project and `~/.joshu/agents/`
 
 YAML/JSON agent definitions (joshu.agents format) are also accepted.
 
+A remote A2A agent is a sub-agent too: `kind: remote` with its
+`agent_card_url`, and `token_env` naming the environment variable that holds
+its bearer token if it needs one. The body is optional (it isn't sent). Remote
+agents from an untrusted project aren't used: they would send the task off
+the machine.
+
+    ---
+    kind: remote
+    description: The team's deploy agent
+    agent_card_url: https://agents.example.com/.well-known/agent-card.json
+    token_env: DEPLOY_AGENT_TOKEN
+    ---
+
 `permission_mode` can always make an agent stricter than the main agent; a
 looser one (accept_edits with the main agent in default, ...) is honored only
 for definitions in ~/.joshu/agents or a trusted project. `hooks` from an
@@ -67,6 +80,32 @@ class SubagentSpec:
     permission_mode: Optional[str] = None  # None: the main agent's
     hooks: Dict[str, Any] = field(default_factory=dict)  # a `hooks:` mapping
     mcp_servers: List[str] = field(default_factory=list)
+    kind: str = "local"  # or "remote": an A2A agent at agent_card_url
+    agent_card_url: Optional[str] = None
+    token_env: Optional[str] = None  # the variable holding its bearer token
+
+    @property
+    def remote(self) -> bool:
+        return self.kind == "remote"
+
+    def call_remote(self, prompt: str) -> str:
+        """Send `prompt` to the remote agent; "Error: ..." when it can't be done."""
+        import os
+
+        from joshu.core.a2a_client import RemoteAgent, RemoteAgentError
+
+        if not self.trusted():
+            return (
+                f"Error: '{self.name}' is a remote agent defined by an untrusted project: "
+                "trust the project to send it tasks"
+            )
+        token = os.environ.get(self.token_env) if self.token_env else None
+        if self.token_env and not token:
+            return f"Error: '{self.name}' needs its token in ${self.token_env}"
+        try:
+            return RemoteAgent(str(self.agent_card_url), token).send(prompt)
+        except RemoteAgentError as e:
+            return f"Error: {self.name}: {e}"
 
     @property
     def source(self) -> str:
@@ -145,6 +184,20 @@ def _load_markdown(path: Path) -> Optional[SubagentSpec]:
     if not _NAME_PATTERN.match(name):
         logger.warning(f"Skipping agent {path}: invalid name '{name}'")
         return None
+    if str(fields.get("kind") or "").strip().lower() == "remote":
+        card_url = str(fields.get("agent_card_url") or fields.get("url") or "").strip()
+        if not card_url.startswith(("http://", "https://")):
+            logger.warning(f"Skipping agent {path}: a remote agent needs an http(s) agent_card_url")
+            return None
+        return SubagentSpec(
+            name=name,
+            description=str(fields.get("description") or f"The {name} remote agent"),
+            system_prompt=text.strip(),
+            path=path,
+            kind="remote",
+            agent_card_url=card_url,
+            token_env=str(fields.get("token_env") or "").strip() or None,
+        )
     if not text.strip():
         logger.warning(f"Skipping agent {path}: empty system prompt")
         return None

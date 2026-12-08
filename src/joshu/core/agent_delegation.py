@@ -195,6 +195,13 @@ class AgentDelegationMixin:
             if spec is None:
                 known = ", ".join(sorted(self.subagents)) or "none defined"
                 return f"Error: unknown agent '{agent}' (available: {known})"
+            if spec.remote:
+                remote = spec
+
+                def call_remote() -> str:
+                    return remote.call_remote(prompt)
+
+                return self._run_in_background(record, call_remote)
             if spec.tools is not None:
                 return (
                     f"Error: '{agent}' has its own tools and may ask for approval: "

@@ -470,6 +470,29 @@ hooks:                          # fire for this sub-agent only
 Claude Code's spellings (`permissionMode: acceptEdits`, `bypassPermissions`,
 `mcpServers`) work too.
 
+### Remote agents
+
+An agent that runs elsewhere and speaks the A2A protocol (another Joshu's
+`joshu serve`, or any A2A server) can be a sub-agent too:
+
+```markdown
+---
+kind: remote
+description: The team's deploy agent
+agent_card_url: https://agents.example.com/.well-known/agent-card.json
+token_env: DEPLOY_AGENT_TOKEN      # optional: the variable holding its bearer token
+---
+```
+
+The main agent hands it a task with the `task` tool (or `/subagent deployer
+...`), in the background too. Joshu reads the agent card, sends the prompt with
+`message/send` (or `SendMessage` to an A2A 1.0 agent) and returns the answer.
+The token is only sent to the host the card came from. A remote agent can't
+ask you anything through Joshu: if it stops for input, its task is canceled
+and its question comes back as the answer. Remote agents defined by a project
+are only used once the project is trusted, since they send the task off the
+machine.
+
 ### Sub-agents that delegate
 
 A sub-agent can hand part of its own task to a sub-agent in turn, for example a
