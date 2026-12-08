@@ -664,11 +664,18 @@ class InteractiveMode:
 
     def start(self):
         """Start the interactive mode."""
+        from joshu.core.updates import check_in_background, update_notice
+
+        # From the cache: shown now; the cache is refreshed for next time
+        newer = update_notice()
+        check_in_background()
         if PROMPT_TOOLKIT_AVAILABLE:
             from .tui import ResponsiveTUI, should_use_responsive_tui
 
             if should_use_responsive_tui(prompt is _DEFAULT_PROMPT):
                 tui = ResponsiveTUI(self)
+                if newer:
+                    tui.append_ansi(newer + "\n")
                 if self.verbose_mode:
                     tui.append_ansi("Verbose mode: ON (enabled via -v or --verbose flag)\n")
                 tui.run()
@@ -677,6 +684,8 @@ class InteractiveMode:
                 self._show_message("Goodbye!")
                 return
 
+        if newer:
+            self._show_message(newer)
         if self.verbose_mode:
             self._show_message("Verbose mode: ON (enabled via -v or --verbose flag)")
 

@@ -501,6 +501,45 @@ def sessions(
 
 
 @app.command()
+def update(
+    check: bool = typer.Option(False, "--check", help="Only say whether a newer version exists."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Upgrade without asking."),
+) -> None:
+    """Upgrade Joshu to the latest release (the way it was installed)."""
+    import subprocess
+
+    from joshu.core.updates import (
+        check_for_update,
+        current_version,
+        install_kind,
+        upgrade_command,
+    )
+
+    latest = check_for_update(force=True)
+    if latest is None:
+        console.print(f"Joshu {current_version()} is the latest release (or none was found).")
+        return
+    console.print(f"Joshu {latest} is available (you have {current_version()}).")
+    if check:
+        return
+    command = upgrade_command()
+    if command is None:
+        console.print("This is a source checkout (installed with pip install -e). Update it with:")
+        console.print("  git pull", highlight=False)
+        console.print("  pip install -e .", highlight=False)
+        return
+    shown = " ".join(command)
+    if not yes and not typer.confirm(f"Run {shown}?", default=True):
+        return
+    try:
+        result = subprocess.run(command)
+    except OSError as e:
+        console.print(f"[red]Could not run {command[0]} ({install_kind()} install): {e}[/red]")
+        raise typer.Exit(1)
+    raise typer.Exit(result.returncode)
+
+
+@app.command()
 def status() -> None:
     """Show Joshu version, provider, model, mode, and loaded configuration."""
     from pathlib import Path
