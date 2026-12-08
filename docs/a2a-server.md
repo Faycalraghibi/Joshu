@@ -214,7 +214,45 @@ GET /.well-known/agent-card.json
 GET /agent-card.json
 ```
 
-Returns agent metadata and capabilities.
+Returns an A2A agent card: `url` (the JSON-RPC endpoint below),
+`protocolVersion`, `preferredTransport: JSONRPC`, `capabilities`
+(`streaming: true`), `skills`, the bearer `securitySchemes`, and
+`supported_models` (the configured model).
+
+### A2A JSON-RPC
+
+```http
+POST /
+```
+
+The A2A protocol's JSON-RPC binding, for any A2A client. Both method families
+are accepted and each is answered in its own shapes:
+
+| A2A 0.3 | A2A 1.0 | |
+|---------|---------|---|
+| `message/send` | `SendMessage` | Start a task (or answer one, below); waits until it ends or needs an answer, unless `configuration.blocking: false` (0.3) or `returnImmediately: true` (1.0) |
+| `message/stream` | `SendStreamingMessage` | The same over SSE: the task, then status updates (each tool call) and the result as an artifact, until it ends or needs an answer |
+| `tasks/get` | `GetTask` | The task's state and result |
+| `tasks/cancel` | `CancelTask` | Cancel it |
+
+```bash
+curl -X POST http://localhost:8080/ \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {
+        "message": {"messageId": "1", "role": "user",
+                    "parts": [{"kind": "text", "text": "Run the tests"}]},
+        "metadata": {"target_directory": "/path/to/project"}}}'
+```
+
+`metadata` (on the params or the message) may set `target_directory`,
+`model` and `approval_mode`, as for `POST /tasks`.
+
+When the agent needs an approval, the task stops in `input-required`; its
+status message names the tool call (a text part, and a data part with
+`call_id`, `tool_name` and `arguments`). Answer with another message that has
+the task's `taskId` and the text `yes` (once), `always` (for the session),
+`no` (skip this call) or `stop` (cancel the task), or a data part
+`{"decision": "yes"}`.
 
 ### Health Check
 ```http
