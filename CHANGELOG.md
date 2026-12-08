@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- Remote A2A agents as sub-agents: an agent file with `kind: remote` and `agent_card_url` (and `token_env` for a bearer token) is called over the A2A protocol's JSON-RPC binding (0.3 or 1.0) by the `task` tool, `/subagent` and background tasks.
 - The A2A server speaks the A2A protocol's JSON-RPC binding at `POST /`: `message/send`, `message/stream`, `tasks/get` and `tasks/cancel`, and their A2A 1.0 names (`SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`), each answered in its version's shapes. Approvals pause the task in `input-required`; a reply with the task's id answers them. The agent card is now a standard A2A card (`url`, `protocolVersion`, `capabilities` as an object, `skills`, `securitySchemes`).
 - `joshu update` upgrades Joshu the way it was installed, and interactive mode mentions a newer release (checked on GitHub once a day in the background; `update_check: false` turns it off).
 - Desktop notifications in terminals without their own (Windows Terminal, plain consoles): a toast on Windows, Notification Center on macOS, `notify-send` on Linux. `notifications` gains `terminal` and `system`.

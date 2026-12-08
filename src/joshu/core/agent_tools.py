@@ -165,6 +165,8 @@ class AgentToolsMixin:
                 if spec is None:
                     known = ", ".join(sorted(self.subagents)) or "none defined"
                     return f"Error: unknown agent '{agent}' (available: {known})"
+                if spec.remote:
+                    return spec.call_remote(prompt)
                 sub_agent = self._make_defined_subagent(spec, description)
             else:
                 sub_agent = self._make_subagent(
