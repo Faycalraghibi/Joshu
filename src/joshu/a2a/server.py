@@ -125,13 +125,30 @@ class CommandInfo(BaseModel):
     subcommands: List[SubcommandInfo] = []
 
 
+class AgentSkill(BaseModel):
+    """Something the agent can be asked to do (A2A AgentSkill)."""
+
+    id: str
+    name: str
+    description: str
+    tags: List[str] = []
+
+
 class AgentCard(BaseModel):
-    """Agent metadata and capabilities."""
+    """The A2A agent card, plus the models this server is configured with."""
 
     name: str
     version: str
     description: str
-    capabilities: List[str]
+    url: str = ""
+    protocolVersion: str = "0.3.0"
+    preferredTransport: str = "JSONRPC"
+    capabilities: Dict[str, Any] = Field(default_factory=dict)
+    defaultInputModes: List[str] = ["text/plain"]
+    defaultOutputModes: List[str] = ["text/plain"]
+    skills: List[AgentSkill] = []
+    securitySchemes: Dict[str, Any] = Field(default_factory=dict)
+    security: List[Dict[str, List[str]]] = []
     supported_models: List[str]
 
 
@@ -497,7 +514,12 @@ async def list_commands() -> List[CommandInfo]:
 
 @app.get("/.well-known/agent-card.json", response_model=AgentCard)
 @app.get("/agent-card.json", response_model=AgentCard)
-async def agent_card() -> AgentCard:
+async def agent_card_route(request: Request) -> AgentCard:
+    """The agent card, its url this server's JSON-RPC endpoint (POST /)."""
+    return await agent_card(str(request.base_url))
+
+
+async def agent_card(url: str = "") -> AgentCard:
     """
     Get agent metadata and capabilities.
 
@@ -521,15 +543,94 @@ async def agent_card() -> AgentCard:
         name="Joshu",
         version=__version__,
         description="AI-powered CLI assistant with tool execution capabilities",
-        capabilities=[
-            "code_generation",
-            "code_editing",
-            "file_operations",
-            "shell_commands",
-            "web_search",
-            "tool_calling",
+        url=url,
+        capabilities={"streaming": True, "pushNotifications": False},
+        skills=[
+            AgentSkill(
+                id="coding",
+                name="Coding",
+                description="Reads, writes and edits code in the server's workspace",
+                tags=["code_generation", "code_editing", "file_operations"],
+            ),
+            AgentSkill(
+                id="shell",
+                name="Shell commands",
+                description="Runs commands to build, test and inspect the project",
+                tags=["shell_commands"],
+            ),
+            AgentSkill(
+                id="research",
+                name="Research",
+                description="Searches the web and reads pages",
+                tags=["web_search"],
+            ),
         ],
+        securitySchemes={"bearer": {"type": "http", "scheme": "bearer"}},
+        security=[{"bearer": []}],
         supported_models=configured,
+    )
+
+
+# ============================================================================
+# A2A JSON-RPC (message/send, message/stream, tasks/get, tasks/cancel and the
+# 1.0 names); see joshu.a2a.jsonrpc
+# ============================================================================
+
+
+@app.post("/")
+async def json_rpc(request: Request):
+    from fastapi.responses import JSONResponse
+
+    from joshu.a2a.jsonrpc import (
+        INVALID_REQUEST,
+        PARSE_ERROR,
+        RpcError,
+        error_body,
+        get_handler,
+        result_body,
+        sse,
+    )
+
+    request_id: Any = None
+    try:
+        try:
+            body = await request.json()
+        except ValueError:
+            raise RpcError(PARSE_ERROR, "Parse error")
+        if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
+            raise RpcError(INVALID_REQUEST, "Invalid request")
+        request_id = body.get("id")
+        params = body.get("params") or {}
+        if not isinstance(params, dict):
+            raise RpcError(INVALID_REQUEST, "params must be an object")
+        handler = get_handler()
+        operation, family = handler.method(body.get("method"))
+        executor = get_agent_executor()
+        if operation != "stream":
+            result = await handler.call(executor, operation, family, params)
+            return JSONResponse(result_body(request_id, result))
+
+        stream = handler.stream(executor, family, params)
+        # Errors in the request itself are a JSON-RPC error, not an empty stream
+        first = await stream.__anext__()
+    except RpcError as e:
+        return JSONResponse(error_body(request_id, e))
+    except Exception as e:
+        logger.error(f"JSON-RPC request failed: {e}", exc_info=True)
+        return JSONResponse(error_body(request_id, RpcError(-32603, "Internal error")))
+
+    async def events():
+        yield sse(result_body(request_id, first))
+        try:
+            async for item in stream:
+                yield sse(result_body(request_id, item))
+        except RpcError as e:
+            yield sse(error_body(request_id, e))
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
