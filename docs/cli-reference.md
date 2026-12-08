@@ -293,6 +293,24 @@ Install bundles of skills, commands, output styles, hooks and MCP servers:
 
 ## Usage Patterns
 
+### update
+
+Upgrade Joshu to its latest release, the way it was installed (`pipx upgrade`,
+`uv tool upgrade`, or `pip install --upgrade` with the Python running Joshu);
+a source checkout is told to `git pull`. It asks before running the upgrade.
+
+```bash
+joshu update --check   # only say whether a newer version exists
+joshu update           # upgrade (asks first)
+joshu update --yes
+```
+
+Interactive mode also says when a newer release exists: once a day it asks
+GitHub for the latest release of Joshu's repository, in the background, and
+shows the result the next time it starts. `update_check: false` turns that off.
+
+---
+
 ### Scripts and CI
 
 ```bash

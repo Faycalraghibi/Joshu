@@ -5,6 +5,7 @@ All notable changes to the Joshu project will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- `joshu update` upgrades Joshu the way it was installed, and interactive mode mentions a newer release (checked on GitHub once a day in the background; `update_check: false` turns it off).
 - Desktop notifications in terminals without their own (Windows Terminal, plain consoles): a toast on Windows, Notification Center on macOS, `notify-send` on Linux. `notifications` gains `terminal` and `system`.
 - Search past sessions: `/resume <words>` and `joshu sessions --search`, matching titles and messages.
 - Alt+V attaches the clipboard's image in the full-screen interface too.

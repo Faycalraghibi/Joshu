@@ -32,6 +32,8 @@ DEFAULT_CONFIG = {
     # Desktop notification (or the bell) when a long request finishes or waits
     "notifications": "auto",
     "notify_after_seconds": 20,
+    # Look for a newer release once a day (GitHub), shown at interactive start
+    "update_check": True,
     "history_limit": 1000,
     # Semantic memory settings
     "semantic_memory_similarity_threshold": 0.3,
@@ -225,6 +227,7 @@ class JoshuConfig:
     statusline: str = ""
     notifications: str = "auto"
     notify_after_seconds: int = 20
+    update_check: bool = True
     history_limit: int = 1000
     # Semantic memory settings
     semantic_memory_similarity_threshold: float = 0.3

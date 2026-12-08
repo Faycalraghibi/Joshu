@@ -200,6 +200,7 @@ A name can be chosen by whoever writes the server's config, so list
 | `statusline` | string | `""` | Command whose output is shown under the input |
 | `notifications` | string | `auto` | When a request that ran `notify_after_seconds` or longer finishes or waits for approval: `auto` (or `desktop`) uses the terminal's notification where it has one (iTerm2, WezTerm, Ghostty, kitty), else the system's (a toast on Windows through PowerShell, Notification Center through `osascript` on macOS, `notify-send` on Linux); `terminal` only the terminal's; `system` only the system's; `bell` rings the terminal bell; `off` |
 | `notify_after_seconds` | integer | `20` | How long a request runs before it notifies |
+| `update_check` | boolean | `true` | Once a day, ask GitHub for Joshu's latest release and mention a newer one when interactive mode starts |
 | `semantic_memory_similarity_threshold` | float | `0.3` | Similarity threshold (0.0-1.0) |
 | `semantic_memory_max_results` | integer | `5` | Max search results |
 | `semantic_memory_min_content_length` | integer | `10` | Min content length to store |

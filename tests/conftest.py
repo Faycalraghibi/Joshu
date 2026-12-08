@@ -115,6 +115,8 @@ def _isolated_config(monkeypatch, tmp_path):
     manager = config_module.ConfigManager(str(tmp_path / "config.yaml"))
     # Don't launch the real MCP servers (npx downloads) whenever a test starts the REPL
     manager.set("mcp_enabled", False)
+    # Nor ask GitHub for a newer release
+    manager.set("update_check", False)
     # Scripted fake models list every turn; the self-check adds one, so tests
     # that cover it turn it on themselves
     manager.set("self_review", False)
