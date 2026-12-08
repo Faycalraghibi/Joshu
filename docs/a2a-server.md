@@ -195,7 +195,7 @@ Returns:
 [
     {
         "name": "init",
-        "description": "Initialize project with GEMINI.md descriptor",
+        "description": "Initialize project with AGENTS.md descriptor",
         "arguments": [...],
         "subcommands": []
     },
@@ -380,7 +380,7 @@ list_checkpoints = registry.get("restore.list")
 
 | Command | Description |
 |---------|-------------|
-| `init` | Initialize project with GEMINI.md |
+| `init` | Initialize project with AGENTS.md |
 | `restore` | Restore from checkpoint |
 | `restore.list` | List available checkpoints |
 | `extensions` | Extension management |

@@ -32,16 +32,16 @@ logger = logging.getLogger(__name__)
 
 class InitCommand(BaseCommand):
     """
-    Initialize a project with GEMINI.md.
+    Initialize a project with AGENTS.md.
 
-    Analyzes the project structure and generates a GEMINI.md
+    Analyzes the project structure and generates a AGENTS.md
     descriptor file for AI-assisted development.
     """
 
     def __init__(self) -> None:
         super().__init__(
             _name="init",
-            _description="Initialize project with GEMINI.md descriptor",
+            _description="Initialize project with AGENTS.md descriptor",
             _arguments=[
                 CommandArgument(
                     name="directory",
@@ -84,7 +84,7 @@ class InitCommand(BaseCommand):
 
         # Handle based on action type
         if isinstance(result, NoOpActionReturn):
-            # GEMINI.md already exists
+            # AGENTS.md already exists
             yield CommandResult.success(
                 message=f"Project already initialized: {result.metadata.get('path', '')}",
                 data={"already_exists": True, "path": str(result.metadata.get("path", ""))},
@@ -95,7 +95,7 @@ class InitCommand(BaseCommand):
             if ctx.event_bus and ctx.task_id:
                 event = AgentExecutionEvent.message(
                     ctx.task_id,
-                    "Generating GEMINI.md content...",
+                    "Generating AGENTS.md content...",
                 )
                 await ctx.event_bus.publish(event)
 
@@ -105,7 +105,7 @@ class InitCommand(BaseCommand):
                 # The executor will handle the actual LLM interaction
                 yield CommandResult(
                     status=CommandStatus.REQUIRES_INPUT,
-                    message="Submitting prompt to generate GEMINI.md",
+                    message="Submitting prompt to generate AGENTS.md",
                     data={
                         "prompt": result.prompt,
                         "system_instruction": result.system_instruction,
@@ -114,7 +114,7 @@ class InitCommand(BaseCommand):
                 )
             else:
                 yield CommandResult.success(
-                    message="Ready to generate GEMINI.md",
+                    message="Ready to generate AGENTS.md",
                     data={
                         "prompt": result.prompt,
                         "target_file": result.metadata.get("target_file", ""),
