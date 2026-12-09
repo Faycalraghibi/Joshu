@@ -120,9 +120,9 @@ class SemanticMemory:
 
             # Load embedding model
             try:
-                from sentence_transformers import SentenceTransformer
+                from joshu.core.embeddings import load_sentence_transformer
 
-                self.embedding_model = SentenceTransformer(embedding_model)
+                self.embedding_model = load_sentence_transformer(embedding_model)
                 logger.info(f"Loaded embedding model: {embedding_model}")
             except Exception as e:
                 logger.error(f"Failed to load embedding model: {e}")

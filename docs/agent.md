@@ -684,13 +684,15 @@ may keep running until it finishes.
 Each response's cost is added up for the conversation. OpenRouter reports the
 cost of every request. Claude models have built-in prices (Anthropic's list
 prices, including the dated, Bedrock, Vertex and OpenRouter spellings of their
-ids, and Haiku 5.5's higher price past 100,000 prompt tokens). For other
-models, give prices in USD per million tokens; a configured price also
-replaces a built-in one:
+ids, and Haiku 5.5's higher price past 100,000 prompt tokens). OpenAI and
+Gemini models have built-in prices too (standard tier, including the higher
+long-context prices past 272K or 200K prompt tokens). For other models, give
+prices in USD per million tokens; a configured price also replaces a built-in
+one:
 
 ```yaml
 model_pricing:
-  gpt-4.1-mini: {input: 0.40, output: 1.60, cache_read: 0.10}
+  my-model: {input: 0.40, output: 1.60, cache_read: 0.10}
 ```
 
 Tokens served from the prompt cache cost `cache_read`, tokens written to it

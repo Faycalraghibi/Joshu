@@ -3,11 +3,11 @@ Cost of model requests.
 
 Providers that report cost (OpenRouter returns it in the usage of every
 response) are taken at their word. For others, `model_pricing` in config.yaml
-gives prices in USD per million tokens, and Claude models have built-in prices
-(BUILTIN_PRICES):
+gives prices in USD per million tokens, and Claude, OpenAI and Gemini models have
+built-in prices (BUILTIN_PRICES):
 
     model_pricing:
-      gpt-4.1-mini: {input: 0.40, output: 1.60, cache_read: 0.10}
+      my-model: {input: 0.40, output: 1.60, cache_read: 0.10}
 
 Tokens read from the prompt cache cost `cache_read` and tokens written to it
 `cache_write` (both default to `input`).
@@ -65,6 +65,79 @@ BUILTIN_PRICES: Dict[str, Dict[str, Any]] = {
     ),
     "claude-haiku-4-5": _claude(1, 5, 0.10),
 }
+
+
+def _plain(
+    input_usd: float, output_usd: float, cache_read: Optional[float] = None, **extra: Any
+) -> Dict[str, Any]:
+    """A price with free cache writes (OpenAI's and Gemini's implicit caching)."""
+    return {
+        "input": input_usd,
+        "output": output_usd,
+        "cache_read": input_usd if cache_read is None else cache_read,
+        "cache_write": input_usd,
+        **extra,
+    }
+
+
+def _long(threshold: int, short: Dict[str, Any], long: Dict[str, Any]) -> Dict[str, Any]:
+    """`short`, and `long` for prompts over `threshold` tokens."""
+    return {**short, "above": {"tokens": threshold, **long}}
+
+
+# Standard tier, text tokens, USD per million, from
+# https://developers.openai.com/api/docs/pricing (checked 2026-12-09). Prompts
+# over 272K tokens cost more for the models that list a long-context price.
+# Keys use the normalized form (gpt-5-4 for gpt-5.4 and openai/gpt-5.4).
+_K272 = 272_000
+BUILTIN_PRICES.update(
+    {
+        "gpt-6-2-astra": _long(_K272, _plain(8, 40, 0.40), _plain(16, 60, 0.80)),
+        "gpt-6-2-sol": _long(_K272, _plain(2, 10, 0.10), _plain(4, 15, 0.20)),
+        "gpt-6-astra": _long(_K272, _plain(10, 50, 1.0), _plain(20, 75, 2.0)),
+        "gpt-6-1-sol": _long(_K272, _plain(2, 10, 0.10), _plain(4, 15, 0.20)),
+        "gpt-6-1-terra": _long(_K272, _plain(1, 5, 0.05), _plain(2, 7.5, 0.10)),
+        "gpt-6-luna": _long(_K272, _plain(0.10, 0.50, 0.01), _plain(0.20, 0.75, 0.02)),
+        "gpt-6-sol": _long(_K272, _plain(2, 10, 0.20), _plain(4, 15, 0.40)),
+        "gpt-5-6-sol": _long(_K272, _plain(5, 30, 0.50), _plain(10, 45, 1.0)),
+        "gpt-5-6-terra": _long(_K272, _plain(2, 12, 0.20), _plain(4, 18, 0.40)),
+        "gpt-5-6-luna": _long(_K272, _plain(0.20, 1.20, 0.02), _plain(0.40, 1.80, 0.04)),
+        "gpt-5-5": _long(_K272, _plain(5, 30, 0.50), _plain(10, 45, 1.0)),
+        "gpt-5-5-pro": _long(_K272, _plain(30, 180), _plain(60, 270)),
+        "gpt-5-4": _long(_K272, _plain(2.50, 15, 0.25), _plain(5, 22.5, 0.50)),
+        "gpt-5-4-pro": _long(_K272, _plain(30, 180), _plain(60, 270)),
+        "gpt-5-4-mini": _plain(0.75, 4.50, 0.075),
+        "gpt-5-4-nano": _plain(0.20, 1.25, 0.02),
+        "gpt-5-3-codex": _plain(1.75, 14, 0.175),
+        "gpt-5-2": _plain(1.75, 14, 0.175),
+        "gpt-5-2-pro": _plain(21, 168),
+        "gpt-5-1": _plain(1.25, 10, 0.125),
+        "gpt-5": _plain(1.25, 10, 0.125),
+        "gpt-5-mini": _plain(0.25, 2, 0.025),
+        "gpt-5-nano": _plain(0.05, 0.40, 0.005),
+        "gpt-5-pro": _plain(15, 120),
+        "gpt-4-1": _plain(2, 8, 0.50),
+        "gpt-4-1-mini": _plain(0.40, 1.60, 0.10),
+        "gpt-4o": _plain(2.50, 10, 1.25),
+        "gpt-4o-mini": _plain(0.15, 0.60, 0.075),
+        "o3": _plain(2, 8, 0.50),
+        "o3-pro": _plain(20, 80),
+    }
+)
+
+# Paid tier, text tokens, USD per million, from https://aistudio.google.com/docs/pricing
+# (checked 2026-12-09). Models whose price changes on 2027-01-01 are left out
+# until then: set them in `model_pricing`.
+BUILTIN_PRICES.update(
+    {
+        "gemini-4-carbon": _plain(4, 20, 0.20),
+        "gemini-4-neon": _plain(3, 15, 0.15),
+        "gemini-4-hydrogen": _plain(1.50, 7.50, 0.075),
+        "gemini-3-5-flash-lite": _plain(0.30, 2.50, 0.03),
+        "gemini-3-1-flash-lite": _plain(0.25, 1.50, 0.025),
+        "gemini-3-1-pro-preview": _long(200_000, _plain(2, 12, 0.20), _plain(4, 18, 0.40)),
+    }
+)
 
 
 def _normalize(model: str) -> str:

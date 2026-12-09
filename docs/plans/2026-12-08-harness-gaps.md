@@ -35,15 +35,21 @@ All high items and all medium items except M5 and M13 are done and on `main`.
 
 Not done, waiting on the owner:
 
-- **M5** (Windows sandbox): needs a design first.
-- **M13** (ChatGPT / Copilot subscription login): their terms need checking.
+- **M5** (Windows sandbox): designed in `2026-12-09-windows-sandbox.md`,
+  waiting on the owner's decision.
+- **M13** (ChatGPT / Copilot subscription login): terms checked in the same
+  file; recommendation is not to build it now.
 
 Known gaps in what was done:
 
 - M15: the PTY path for interactive commands on Linux and macOS has no test
   run yet (its test is skipped on Windows).
-- M25: a remote agent run as a background task has no test of its own.
-- M10: built-in prices cover Claude models only.
+- M25: background remote agents are now tested (`69d2f03`).
+- M10: built-in prices now cover Claude, OpenAI and Gemini (`02453e9`);
+  DeepSeek, Mistral and Gemini models with a dated price change are left to
+  `model_pricing`.
+- The two tests that failed only in full runs shared one cause: two threads
+  building embedding models at once. Fixed in `493dff8`.
 - M23 reads releases from GitHub, not PyPI: the check only trusts the
   project's own repository, and finds nothing until a release is published
   there.

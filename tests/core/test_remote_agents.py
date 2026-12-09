@@ -188,6 +188,47 @@ def test_the_task_tool_sends_remote_agents_their_prompt(tmp_path, monkeypatch):
     assert "Deployed." in tool_result["content"]
 
 
+def test_a_remote_agent_runs_in_the_background(tmp_path, monkeypatch):
+    from test_agent_loop import FakeClient, make_agent
+
+    write_agent(
+        tmp_path / "home" / "agents",
+        "deployer",
+        f"kind: remote\ndescription: Deploys\nagent_card_url: {CARD_URL}",
+    )
+    monkeypatch.setenv("JOSHU_HOME", str(tmp_path / "home"))
+    remote = FakeRemote(monkeypatch, CARD_03, completed_03("Deployed."))
+    agent = make_agent(FakeClient([]), tmp_path)
+
+    started = agent._start_background_task("deploy", "deploy main", "deployer")
+
+    assert started.startswith("Started background task")
+    (record,) = agent.background_tasks.values()
+    assert record.done.wait(5)
+    assert "Deployed." in record.result
+    assert remote.posts[0][1]["params"]["message"]["parts"][0]["text"] == "deploy main"
+
+
+def test_a_failing_remote_agent_reports_its_error_in_the_background(tmp_path, monkeypatch):
+    from test_agent_loop import FakeClient, make_agent
+
+    write_agent(
+        tmp_path / "home" / "agents",
+        "deployer",
+        f"kind: remote\ndescription: Deploys\nagent_card_url: {CARD_URL}",
+    )
+    monkeypatch.setenv("JOSHU_HOME", str(tmp_path / "home"))
+    FakeRemote(monkeypatch, CARD_03, {"kind": "task", "id": "t", "status": {"state": "failed"}})
+    agent = make_agent(FakeClient([]), tmp_path)
+
+    agent._start_background_task("deploy", "deploy main", "deployer")
+
+    (record,) = agent.background_tasks.values()
+    assert record.done.wait(5)
+    assert record.result.startswith("Error: deployer:")
+    assert "failed" in record.result
+
+
 def test_against_joshus_own_a2a_server(monkeypatch, tmp_path):
     """The client and the server's JSON-RPC binding understand each other."""
     pytest.importorskip("fastapi")
