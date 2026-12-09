@@ -1,4 +1,4 @@
-"""Built-in prices for Claude models; cached and cache-written tokens at their own prices."""
+"""Built-in prices for Claude, OpenAI and Gemini models; cached and cache-written tokens at their own prices."""
 
 import pytest
 
@@ -28,7 +28,7 @@ def test_model_ids_find_their_price(model, key):
     assert price_for(model) == BUILTIN_PRICES[key]
 
 
-@pytest.mark.parametrize("model", ["gpt-4.1", "claude-opus-9", "claude-sonnet-5-5-turbo", ""])
+@pytest.mark.parametrize("model", ["gpt-9", "claude-opus-9", "claude-sonnet-5-5-turbo", ""])
 def test_unknown_models_have_no_price(model):
     assert price_for(model) is None
 
@@ -95,3 +95,52 @@ def test_anthropic_usage_reports_cache_writes():
 
     assert usage["prompt_tokens"] == 60
     assert usage["cached_tokens"] == 30 and usage["cache_write_tokens"] == 20
+
+
+@pytest.mark.parametrize(
+    "model, key",
+    [
+        ("gpt-5.4", "gpt-5-4"),
+        ("openai/gpt-5.4-mini", "gpt-5-4-mini"),
+        ("gpt-4.1", "gpt-4-1"),
+        ("o3", "o3"),
+        ("gemini-3.1-pro-preview", "gemini-3-1-pro-preview"),
+        ("google/gemini-4-carbon", "gemini-4-carbon"),
+        ("models/gemini-3.5-flash-lite", "gemini-3-5-flash-lite"),
+    ],
+)
+def test_openai_and_gemini_ids_find_their_price(model, key):
+    assert price_for(model) == BUILTIN_PRICES[key]
+
+
+def test_openai_cache_reads_are_cheap_and_writes_free():
+    usage = {
+        "prompt_tokens": 100_000,
+        "cached_tokens": 60_000,
+        "cache_write_tokens": 40_000,
+        "completion_tokens": mtok(1),
+    }
+
+    # gpt-5.4: $2.50 in, $0.25 cached, $15 out; writes cost plain input
+    expected = 0.06 * 0.25 + 0.04 * 2.50 + 15
+    assert request_cost(usage, "gpt-5.4") == pytest.approx(expected)
+
+
+def test_openai_long_context_costs_more_past_272k():
+    short = {"prompt_tokens": 272_000, "completion_tokens": 0}
+    long = {"prompt_tokens": 272_001, "completion_tokens": mtok(1)}
+
+    assert request_cost(short, "gpt-5.5") == pytest.approx(0.272 * 5)
+    assert request_cost(long, "gpt-5.5") == pytest.approx(272_001 * 10 / 1e6 + 45)
+
+
+def test_gemini_pro_costs_more_past_200k():
+    long = {"prompt_tokens": 200_001, "completion_tokens": mtok(1)}
+
+    assert request_cost(long, "gemini-3.1-pro-preview") == pytest.approx(200_001 * 4 / 1e6 + 18)
+
+
+def test_pro_models_without_a_cache_price_charge_full_input():
+    usage = {"prompt_tokens": 100_000, "cached_tokens": 100_000, "completion_tokens": 0}
+
+    assert request_cost(usage, "gpt-5.5-pro") == pytest.approx(0.1 * 30)
