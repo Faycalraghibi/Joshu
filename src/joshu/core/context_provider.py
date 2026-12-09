@@ -518,10 +518,10 @@ class ContextProvider:
         """The attention mechanism's model, loaded on first use; None when it's off."""
         if self._embedding_model is None and self.attention_enabled and ATTENTION_AVAILABLE:
             try:
-                from sentence_transformers import SentenceTransformer
+                from joshu.core.embeddings import load_sentence_transformer
 
                 # A lightweight model (all-MiniLM-L6-v2)
-                self._embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+                self._embedding_model = load_sentence_transformer("all-MiniLM-L6-v2")
                 logger.debug("Attention mechanism initialized with sentence-transformers")
             except Exception as e:
                 logger.warning(f"Failed to load sentence transformer for attention: {e}")
