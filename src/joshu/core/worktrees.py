@@ -220,7 +220,9 @@ def _identity(cwd: Path) -> List[str]:
 def commit(worktree: Worktree, message: str) -> List[str]:
     """Commit everything the sub-agent changed; the changed files (none: nothing committed)."""
     _git(worktree.path, "add", "-A")
-    changed = _git(worktree.path, "diff", "--cached", "--name-only").split()
+    changed = [
+        line for line in _git(worktree.path, "diff", "--cached", "--name-only").splitlines() if line
+    ]
     if not changed:
         return []
     _git(worktree.path, *_identity(worktree.repo), "commit", "-q", "--no-verify", "-m", message)

@@ -139,18 +139,6 @@ class MCPServerConfig:
 
 
 @dataclass
-class MCPToolParameter:
-    """Definition of a tool parameter."""
-
-    name: str
-    type: str
-    description: str = ""
-    required: bool = False
-    default: Optional[Any] = None
-    enum: Optional[List[Any]] = None
-
-
-@dataclass
 class MCPToolDefinition:
     """
     Definition of an MCP tool.

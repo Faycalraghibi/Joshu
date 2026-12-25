@@ -225,21 +225,28 @@ class KeyListener:
         import termios
         import tty
 
-        fd = sys.stdin.fileno()
-        self._term_state = termios.tcgetattr(fd)
-        # cbreak: keys arrive one by one without echo; Ctrl+C still sends SIGINT
-        tty.setcbreak(fd)
-        attrs = termios.tcgetattr(fd)
-        attrs[3] &= ~termios.ECHO
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        try:
+            fd = sys.stdin.fileno()
+            self._term_state = termios.tcgetattr(fd)
+            # cbreak: keys arrive one by one without echo; Ctrl+C still sends SIGINT
+            tty.setcbreak(fd)
+            attrs = termios.tcgetattr(fd)
+            attrs[3] &= ~termios.ECHO
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except (AttributeError, OSError, ValueError, termios.error):
+            self._term_state = None
 
     def _leave_raw(self) -> None:
         if os.name == "nt" or self._term_state is None:
             return
         import termios
 
-        termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._term_state)
-        self._term_state = None
+        try:
+            termios.tcsetattr(sys.stdin.fileno(), termios.TCSADRAIN, self._term_state)
+        except (AttributeError, OSError, ValueError, termios.error):
+            pass
+        finally:
+            self._term_state = None
 
 
 def listening() -> bool:

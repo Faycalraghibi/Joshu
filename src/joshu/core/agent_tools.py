@@ -47,7 +47,8 @@ class AgentToolsMixin:
         _tools_cache_key: Optional[tuple]
         team: Optional[Any]
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def tool_specs(self) -> List[ToolSpec]:
         """Tools offered to the model (deferred tools only once loaded)."""
@@ -60,17 +61,23 @@ class AgentToolsMixin:
 
     def request_tools(self) -> List[Dict[str, Any]]:
         """The tool definitions sent with a request (trimmed, see joshu.core.tool_schema)."""
+        from joshu.core.config import get_config_manager
+
         available = tuple(
             spec.name for spec in self._registry.get_available_tools(enabled_only=True)
         )
+        with self._state_lock:
+            loaded_tools = frozenset(self._loaded_tools)
+            local_tools = tuple(sorted(self._local_tools))
         key = (
             self.permissions.mode,
-            frozenset(self._loaded_tools),
-            tuple(sorted(self._local_tools)),
+            loaded_tools,
+            local_tools,
             tuple(sorted(self.skills)),
             available,
             tuple(str(r) for r in self.permissions.rules.deny),
             getattr(self.client, "model", ""),
+            get_config_manager().get("edit_format", "auto"),
         )
         if self._tools_cache is not None and self._tools_cache_key == key:
             return self._tools_cache
@@ -102,19 +109,24 @@ class AgentToolsMixin:
         ]
         if should_defer(self._defer_mode, mcp):
             deferred += mcp
-        return [spec for spec in deferred if spec.name not in self._loaded_tools]
+        with self._state_lock:
+            loaded = set(self._loaded_tools)
+        return [spec for spec in deferred if spec.name not in loaded]
 
     def _all_tool_specs(self) -> List[ToolSpec]:
+        with self._state_lock:
+            local_specs = list(self._local_tools.values())
+            has_memory = "memory" in self._local_tools
         specs = [
             spec
             for spec in self._registry.get_available_tools(enabled_only=True)
             if (self._tool_names is None or spec.name in self._tool_names)
             # The `memory` tool replaces the older save_memory when auto memory is on
-            and not (spec.name == "save_memory" and "memory" in self._local_tools)
+            and not (spec.name == "save_memory" and has_memory)
         ]
         specs.extend(
             spec
-            for spec in self._local_tools.values()
+            for spec in local_specs
             if self._tool_names is None or spec.name in self._tool_names
         )
         if self.permissions.mode != PermissionMode.PLAN:
@@ -134,10 +146,11 @@ class AgentToolsMixin:
         if self.is_subagent:
             return
         self.skills = discover_skills(self.cwd)
-        if model_skills(self.skills):
-            self._local_tools["skill"] = self._make_skill_tool()
-        else:
-            self._local_tools.pop("skill", None)
+        with self._state_lock:
+            if model_skills(self.skills):
+                self._local_tools["skill"] = self._make_skill_tool()
+            else:
+                self._local_tools.pop("skill", None)
         self._tools_cache_key = None
         self._tools_cache = None
         self.refresh_system_prompt()
@@ -174,13 +187,16 @@ class AgentToolsMixin:
                     description,
                     max_turns=SUBAGENT_MAX_TURNS,
                 )
-            response = sub_agent.run(prompt)
+            try:
+                response = sub_agent.run(prompt)
+            finally:
+                self._cleanup_subagent_hooks(sub_agent)
+                self._add_usage(sub_agent.usage)
+                with self._usage_lock:
+                    self.cost.merge(sub_agent.cost)
             from joshu.hooks.dispatcher import dispatch_subagent_stop
 
             dispatch_subagent_stop(self.session_id, description, response.text)
-            self._add_usage(sub_agent.usage)
-            with self._usage_lock:
-                self.cost.merge(sub_agent.cost)
             return response.text or "(the sub-agent returned no answer)"
 
         description = (
@@ -253,9 +269,10 @@ class AgentToolsMixin:
                 return "Error: editing teammates need a git repository, outside plan mode"
             if self.team is None:
                 self.team = Team(self._run_member)
-                self._local_tools["send_message"] = self._make_send_message_tool()
-                self._local_tools["team_tasks"] = self._make_team_tasks_tool()
-                self._loaded_tools.update({"send_message", "team_tasks"})
+                with self._state_lock:
+                    self._local_tools["send_message"] = self._make_send_message_tool()
+                    self._local_tools["team_tasks"] = self._make_team_tasks_tool()
+                    self._loaded_tools.update({"send_message", "team_tasks"})
             team = self.team
             if name in team.members:
                 return f"Error: there is already a teammate '{name}': send_message to it"
@@ -366,16 +383,18 @@ class AgentToolsMixin:
 
     def _make_task_output_tool(self) -> ToolSpec:
         def task_output(task_id: str, wait: bool = False) -> str:
-            record = self.background_tasks.get(str(task_id))
-            if record is None:
-                known = ", ".join(self.background_tasks) or "none"
-                return f"Error: no background task '{task_id}' (started: {known})"
+            with self._state_lock:
+                record = self.background_tasks.get(str(task_id))
+                if record is None:
+                    known = ", ".join(self.background_tasks) or "none"
+                    return f"Error: no background task '{task_id}' (started: {known})"
             if wait:
                 record.done.wait(BACKGROUND_WAIT_SECONDS)
             if not record.done.is_set():
                 seconds = int(time.monotonic() - record.started)
                 return f"Task {record.id} ({record.description}) is still running ({seconds}s)."
-            record.delivered = True
+            with self._state_lock:
+                record.delivered = True
             return f"Task {record.id} ({record.description}) finished:\n{record.result}"
 
         return ToolSpec(
@@ -415,7 +434,8 @@ class AgentToolsMixin:
                     "error": "No matching tools. Not yet loaded: "
                     + ", ".join(sorted(s.name for s in deferred)),
                 }
-            self._loaded_tools.update(spec.name for spec in found)
+            with self._state_lock:
+                self._loaded_tools.update(spec.name for spec in found)
             return {
                 "success": True,
                 "loaded": [spec.name for spec in found],

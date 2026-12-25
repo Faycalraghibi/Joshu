@@ -95,33 +95,3 @@ def handle_search_command(query: str, max_results: Optional[int] = None) -> None
     console.print(
         "[dim]💡 Tip: Use [cyan]--max-results N[/cyan] to show more or fewer results[/dim]"
     )
-
-
-def format_search_results_for_agent(search_response: dict) -> str:
-    """
-    Format search results for use in agent context.
-
-    This is a simplified version for agent/LLM consumption.
-
-    Args:
-        search_response: Response dictionary from search_web()
-
-    Returns:
-        Formatted string suitable for LLM context
-    """
-    if not search_response.get("success"):
-        return f"Search failed: {search_response.get('error', 'Unknown error')}"
-
-    results = search_response.get("results", [])
-    if not results:
-        return f"No results found for: {search_response.get('query')}"
-
-    output = []
-    output.append(f"Search results for '{search_response.get('query')}':\n")
-
-    for idx, result in enumerate(results, 1):
-        output.append(f"{idx}. {result['title']}")
-        output.append(f"   {result['snippet']}")
-        output.append(f"   URL: {result['url']}\n")
-
-    return "\n".join(output)

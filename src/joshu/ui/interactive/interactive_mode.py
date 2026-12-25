@@ -24,7 +24,7 @@ from joshu.core.context_provider import ContextProvider
 from joshu.tools.shell import run_command
 
 from .commands import CommandHandler
-from .completers import get_command_completer, get_path_completer
+from .completers import get_command_completer
 from .history import JsonHistory
 from .keybindings import create_key_bindings, vi_normal_mode
 from .modes import AskModeHandler
@@ -124,7 +124,6 @@ class InteractiveMode:
         ) == "bypass" and self.config_manager.get("allow_bypass", True)
         self.multiline_mode = False
         self.verbose_mode = verbose
-        self.suggestions_enabled = True
         self.interaction_mode = "agent"
 
         if verbose:
@@ -136,7 +135,6 @@ class InteractiveMode:
 
         self.command_history = []
         self.bash_history = []
-        self._history_index = -1
 
         self.ask_handler = AskModeHandler(self)
         # Tool-using agent for agent and plan modes, created on first use
@@ -158,7 +156,6 @@ class InteractiveMode:
 
         self.key_bindings = create_key_bindings(self)
         self.style = get_style()
-        self.path_completer = get_path_completer()
         try:
             from joshu.core.custom_commands import discover_commands
             from joshu.core.skills import discover_skills

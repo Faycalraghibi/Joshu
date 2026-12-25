@@ -32,6 +32,7 @@ sandbox isn't available, commands run unsandboxed and still need approval.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import platform
@@ -39,9 +40,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -168,16 +170,37 @@ class Sandbox:
         self.protect = list(DEFAULT_PROTECTED if protect is None else protect)
         self.allowed_domains = [] if network else list(allowed_domains or [])
         self._proxy: Any = None
+        self._proxy_lock = threading.Lock()
+        self._atexit_handler: Optional[Callable[[], None]] = None
 
     def proxy(self) -> Any:
         """The domain proxy (started on first use), or None without an allowlist."""
         if not self.allowed_domains:
             return None
-        if self._proxy is None:
-            from joshu.core.net_proxy import DomainProxy
+        with self._proxy_lock:
+            if self._proxy is None:
+                from joshu.core.net_proxy import DomainProxy
 
-            self._proxy = DomainProxy(self.allowed_domains).start()
-        return self._proxy
+                proxy = DomainProxy(self.allowed_domains).start()
+                self._proxy = proxy
+                self._atexit_handler = self.close
+                atexit.register(self._atexit_handler)
+            return self._proxy
+
+    def close(self) -> None:
+        """Stop the domain proxy if running and unregister its process-exit cleanup."""
+        with self._proxy_lock:
+            proxy = self._proxy
+            self._proxy = None
+            handler = self._atexit_handler
+            self._atexit_handler = None
+        if handler is not None:
+            atexit.unregister(handler)
+        if proxy is not None:
+            try:
+                proxy.stop()
+            except Exception as e:
+                logger.debug(f"Error stopping sandbox proxy: {e}")
 
     def _network_text(self) -> str:
         if self.network:

@@ -26,6 +26,7 @@ from joshu.a2a.events import (
     AgentThought,
     ConfirmationOption,
     ConfirmationRequest,
+    EventType,
     ToolCallEvent,
 )
 from joshu.a2a.task import AgentSettings, Task, TaskState
@@ -538,9 +539,7 @@ class AgentExecutor:
 
         # Publish confirmation response event
         event = AgentExecutionEvent(
-            event_type=AgentExecutionEvent.state_change(
-                task_id, TaskState.INPUT_REQUIRED.value, TaskState.WORKING.value, 0
-            ).event_type,
+            event_type=EventType.CONFIRMATION_RESPONSE,
             data={"call_id": call_id, "response": response},
             task_id=task_id,
             sequence=self._next_sequence(task_id),

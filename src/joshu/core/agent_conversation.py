@@ -215,8 +215,10 @@ class AgentConversationMixin:
         _request_count: int
         _session_started: bool
         _asked_self_check: bool
+        _repo_map_text: Optional[str]
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode; the system prompt is updated to match."""
@@ -341,7 +343,9 @@ class AgentConversationMixin:
         self.end_session()
         self.session_id = uuid.uuid4().hex[:12]
         self.created_at = datetime.now().isoformat(timespec="seconds")
-        self.messages = [{"role": "system", "content": self._build_system_prompt()}]
+        self.title = None
+        self._initial_title = ""
+        self.tool_call_count = 0
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.cost = CostTracker()
         self.checkpoints = CheckpointStore()
@@ -349,16 +353,19 @@ class AgentConversationMixin:
         self._pending_notes = []
         self._request_count = 0
         # Nothing from the old conversation leaks into the new one
-        self.background_tasks = {}
+        with self._state_lock:
+            self.background_tasks = {}
+            self._loaded_tools = set()
+            for name in ("task_output", "send_message", "team_tasks"):
+                self._local_tools.pop(name, None)
         self.team = None
         self.trace = []
-        self._loaded_tools = set()
-        self._initial_title = ""
         self._tools_cache_key = None
         self._tools_cache = None
         self._auto_review_cache.clear()
         self._broken_edits = {}
         self._verify_off = False
+        self.messages = [{"role": "system", "content": self._build_system_prompt()}]
 
     def restore(self, session: Dict[str, Any]) -> None:
         """
@@ -394,8 +401,6 @@ class AgentConversationMixin:
         Continue in a copy of this conversation (a new session); the original
         stays saved as it is. Returns the original's id.
         """
-        from datetime import datetime
-
         original = self.session_id
         if self.persist and len(self.messages) > 1:
             self._save()
@@ -446,16 +451,19 @@ class AgentConversationMixin:
 
     def _repo_map(self) -> Optional[str]:
         """The project map, built once per conversation (see joshu.core.repo_map)."""
-        if not hasattr(self, "_repo_map_text"):
-            from joshu.core.repo_map import build_repo_map
+        if hasattr(self, "_repo_map_text"):
+            return self._repo_map_text
+        with self._repo_map_lock:
+            if not hasattr(self, "_repo_map_text"):
+                from joshu.core.repo_map import build_repo_map
 
-            try:
-                mode = str(get_config_manager().get("repo_map", "auto"))
-                self._repo_map_text = build_repo_map(self.cwd, mode)
-            except Exception as e:  # never let the map stop the agent
-                logger.debug(f"No project map: {e}")
-                self._repo_map_text = None
-        return self._repo_map_text
+                try:
+                    mode = str(get_config_manager().get("repo_map", "auto"))
+                    self._repo_map_text = build_repo_map(self.cwd, mode)
+                except Exception as e:  # never let the map stop the agent
+                    logger.debug(f"No project map: {e}")
+                    self._repo_map_text = None
+            return self._repo_map_text
 
     def _build_system_prompt(self) -> str:
         prompt = self._generated_system_prompt()
@@ -476,11 +484,13 @@ class AgentConversationMixin:
             sections.append(skills_prompt(self.skills))
         if self.auto_memory:
             sections.append(memory_prompt(self.cwd))
-        if "ask_user" in self._local_tools:
+        with self._state_lock:
+            local_names = set(self._local_tools)
+        if "ask_user" in local_names:
             from joshu.core.ask import ASK_PROMPT_RULE
 
             sections.append(ASK_PROMPT_RULE)
-        if "exit_plan_mode" in self._local_tools and self.permissions.mode == PermissionMode.PLAN:
+        if "exit_plan_mode" in local_names and self.permissions.mode == PermissionMode.PLAN:
             sections.append(EXIT_PLAN_PROMPT)
         repo_map = self._repo_map()
         if repo_map:
@@ -659,8 +669,6 @@ class AgentConversationMixin:
 
     def _trace_event(self, kind: str, name: str, seconds: float, **details: Any) -> None:
         """One entry of the trace: what ran, when, for how long (see joshu.core.trace)."""
-        from datetime import datetime
-
         entry = {
             "kind": kind,
             "name": name,

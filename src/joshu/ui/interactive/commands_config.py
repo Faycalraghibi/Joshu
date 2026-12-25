@@ -255,13 +255,18 @@ class ConfigCommands:
                 value = value.lower() == "true"
             elif value.isdigit():
                 value = int(value)
-            elif value.replace(".", "").isdigit():
+            elif value.replace(".", "", 1).isdigit():
                 value = float(value)
 
             if self.config_manager.set(key, value):
                 self.config_manager.save_config()
                 if key == "vim_mode":
                     self.interactive_mode.vim_enabled = bool(value)
+                    from joshu.ui.interactive.tui import active_tui
+
+                    tui = active_tui()
+                    if tui is not None:
+                        tui.sync_editing_mode()
                 self.interactive_mode._show_message(f"Set {key} = {value}")
             else:
                 self.interactive_mode._show_message(
@@ -308,6 +313,11 @@ class ConfigCommands:
         mode.vim_enabled = not getattr(mode, "vim_enabled", False)
         self.config_manager.set("vim_mode", mode.vim_enabled)
         self.config_manager.save_config()
+        from joshu.ui.interactive.tui import active_tui
+
+        tui = active_tui()
+        if tui is not None:
+            tui.sync_editing_mode()
         state = (
             "on from the next prompt: Esc for NORMAL mode, i to insert"
             if mode.vim_enabled

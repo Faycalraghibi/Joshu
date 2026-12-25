@@ -78,44 +78,61 @@ class Result:
         }
 
 
+_EVENTS_CLS: Optional[type] = None
+_EVENTS_CLS_LOCK = threading.Lock()
+
+
 def _events_class():
-    from joshu.core.agent import AgentEvents
+    global _EVENTS_CLS
+    if _EVENTS_CLS is not None:
+        return _EVENTS_CLS
+    with _EVENTS_CLS_LOCK:
+        if _EVENTS_CLS is not None:
+            return _EVENTS_CLS
+        from joshu.core.agent import AgentEvents
 
-    class _Events(AgentEvents):
-        """Turns agent callbacks into event dicts."""
+        class _Events(AgentEvents):
+            """Turns agent callbacks into event dicts."""
 
-        def __init__(self, emit: EventHandler, stream_text: bool) -> None:
-            self.emit = emit
-            self.stream_text = stream_text
+            def __init__(self, emit: EventHandler, stream_text: bool) -> None:
+                self.emit = emit
+                self.stream_text = stream_text
 
-        def on_text(self, delta: str) -> None:
-            if self.stream_text and delta:
-                self.emit({"type": "text", "text": delta})
+            def on_text(self, delta: str) -> None:
+                if self.stream_text and delta:
+                    self.emit({"type": "text", "text": delta})
 
-        def on_turn_end(self, turn) -> None:
-            self.emit(
-                {
-                    "type": "assistant",
-                    "text": turn.content or "",
-                    "tool_calls": [
-                        {"name": call.name, "input": _arguments(call.arguments)}
-                        for call in turn.tool_calls
-                    ],
-                }
-            )
+            def on_turn_end(self, turn) -> None:
+                self.emit(
+                    {
+                        "type": "assistant",
+                        "text": turn.content or "",
+                        "tool_calls": [
+                            {"name": call.name, "input": _arguments(call.arguments)}
+                            for call in turn.tool_calls
+                        ],
+                    }
+                )
 
-        def on_tool_start(self, name: str, arguments: Dict[str, Any]) -> None:
-            self.emit({"type": "tool_use", "name": name, "input": arguments})
+            def on_tool_start(self, name: str, arguments: Dict[str, Any]) -> None:
+                self.emit({"type": "tool_use", "name": name, "input": arguments})
 
-        def on_tool_end(self, name: str, output: str, success: bool) -> None:
-            self.emit({"type": "tool_result", "name": name, "output": output, "success": success})
+            def on_tool_end(self, name: str, output: str, success: bool) -> None:
+                self.emit(
+                    {"type": "tool_result", "name": name, "output": output, "success": success}
+                )
 
-        def on_compact(self, tokens_before: int, tokens_after: int) -> None:
-            self.emit(
-                {"type": "compact", "tokens_before": tokens_before, "tokens_after": tokens_after}
-            )
+            def on_compact(self, tokens_before: int, tokens_after: int) -> None:
+                self.emit(
+                    {
+                        "type": "compact",
+                        "tokens_before": tokens_before,
+                        "tokens_after": tokens_after,
+                    }
+                )
 
-    return _Events
+        _EVENTS_CLS = _Events
+        return _EVENTS_CLS
 
 
 def _arguments(raw: str) -> Dict[str, Any]:
@@ -197,13 +214,16 @@ class Session:
 
             load_mcp_tools()
 
+        self._handlers_lock = threading.Lock()
         self._handlers: List[EventHandler] = [on_event] if on_event else []
-        approver = None
+        approver: Optional[Callable[[Any], Any]] = None
         if can_use_tool is not None:
 
-            def approver(request):
+            def _approve(request: Any) -> Any:
                 allowed = can_use_tool(request.tool_name, dict(request.arguments))
                 return ApprovalChoice.YES if allowed else ApprovalChoice.NO
+
+            approver = _approve
 
         events = _events_class()(self._emit, stream_text)
         if ask_user is not None:
@@ -272,7 +292,8 @@ class Session:
                 raise StreamClosed()
             events.put(event)
 
-        self._handlers.append(handler)
+        with self._handlers_lock:
+            self._handlers.append(handler)
 
         def worker() -> None:
             try:
@@ -296,7 +317,9 @@ class Session:
             if not finished:
                 closed.set()
             thread.join(None if finished else 5)
-            self._handlers.remove(handler)
+            with self._handlers_lock:
+                if handler in self._handlers:
+                    self._handlers.remove(handler)
         if failure and not isinstance(failure[0], StreamClosed):
             raise failure[0]
 
@@ -313,7 +336,9 @@ class Session:
     # -------------------------------------------------------------- helpers
 
     def _emit(self, event: Event) -> None:
-        for handler in list(self._handlers):
+        with self._handlers_lock:
+            handlers = list(self._handlers)
+        for handler in handlers:
             handler(event)
 
     def _resume(self, resume: str) -> None:

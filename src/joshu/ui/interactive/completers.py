@@ -217,25 +217,3 @@ def list_project_files(root: Path, limit: int = MAX_FILES) -> List[str]:
             if len(found) >= limit:
                 return found
     return found
-
-
-def get_file_completions(text: str) -> List[str]:
-    """Get file completions for @ prefix."""
-    if not text.startswith("@"):
-        return []
-
-    path_text = text[1:]
-    path = Path(path_text)
-
-    if not path.is_absolute():
-        path = Path.cwd() / path
-
-    if path.is_dir():
-        return [str(p) for p in path.iterdir()]
-    else:
-        parent = path.parent
-        if parent.exists():
-            prefix = path.name
-            return [str(p) for p in parent.iterdir() if p.name.startswith(prefix)]
-
-    return []

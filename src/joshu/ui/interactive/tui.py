@@ -10,6 +10,7 @@ Layout:
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import io
 import os
@@ -211,6 +212,7 @@ class ResponsiveTUI:
         self._sync_buffer_history()
 
         self._app: Optional[Application] = None
+        self._sub_app: Optional[Application] = None
         self.layout = self._build_layout()
         self.key_bindings = self._build_key_bindings()
 
@@ -473,6 +475,49 @@ class ResponsiveTUI:
             history.store_string(text)
         self.input_buffer.reset()
         self._sync_buffer_history()
+        app = self._app
+        if app is not None and app.editing_mode == EditingMode.VI:
+            app.vi_state.reset()
+
+    def sync_editing_mode(self) -> None:
+        """Keep the running Application's editing mode aligned with `mode.vim_enabled`."""
+        app = self._app
+        if app is None:
+            return
+        desired = EditingMode.VI if getattr(self.mode, "vim_enabled", False) else EditingMode.EMACS
+        if app.editing_mode != desired:
+            app.editing_mode = desired
+            app.vi_state.reset()
+            self.invalidate()
+
+    def run_sub_app(self, make_app: Callable[[], Application]) -> Any:
+        """Suspend the full-screen TUI, create and run a nested Application, then resume."""
+        app = self._app
+        loop = getattr(app, "loop", None) if app is not None else None
+        if app is None or not app.is_running or loop is None:
+            return make_app().run()
+
+        from prompt_toolkit.application.current import create_app_session, set_app
+        from prompt_toolkit.application.run_in_terminal import in_terminal
+
+        async def _run() -> Any:
+            with create_app_session(input=app.input, output=app.output), set_app(app):
+                app._redraw()
+                async with in_terminal():
+                    # Cancel any pending auto-flush timer on the suspended outer app so it
+                    # cannot call app.input.flush_keys() and steal Esc keys from sub_app.
+                    for task in list(getattr(app, "_background_tasks", ())):
+                        if getattr(task.get_coro(), "__name__", None) == "auto_flush_input":
+                            task.cancel()
+                    sub_app = make_app()
+                    self._sub_app = sub_app
+                    try:
+                        return await sub_app.run_async(handle_sigint=False)
+                    finally:
+                        self._sub_app = None
+
+        future = asyncio.run_coroutine_threadsafe(_run(), loop)
+        return future.result()
 
     # --------------------------------------------------------- key bindings
 
@@ -481,6 +526,7 @@ class ResponsiveTUI:
 
         kb = KeyBindings()
         keys = configured_keys(self.mode)
+        vim_enabled = Condition(lambda: bool(getattr(self.mode, "vim_enabled", False)))
 
         @kb.add("enter")
         def _(event):
@@ -584,8 +630,10 @@ class ResponsiveTUI:
             else:
                 event.app.exit()
 
-        @kb.add("escape")
+        @kb.add("escape", filter=~vim_enabled)
         def _(event):
+            if self._sub_app is not None:
+                return
             if self.input_buffer.complete_state:
                 self.input_buffer.cancel_completion()
                 return
@@ -606,6 +654,16 @@ class ResponsiveTUI:
                     self.invalidate()
                 return
             self.mode._last_esc = now
+
+        @kb.add(
+            "escape",
+            filter=vim_enabled
+            & Condition(
+                lambda: self._busy and not self.input_buffer.text and self._sub_app is None
+            ),
+        )
+        def _(event):
+            _interrupt_thread(self._worker)
 
         @bind(kb, keys, "show_output")
         def _(event):
@@ -662,6 +720,7 @@ class ResponsiveTUI:
                 self.append_ansi(f"\nError: {e}\n")
             finally:
                 self._busy = False
+                self.sync_editing_mode()
                 self.invalidate()
                 if not should_continue and self._app is not None and self._app.is_running:
                     self._app.exit()

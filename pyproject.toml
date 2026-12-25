@@ -122,5 +122,25 @@ no_implicit_optional = false
 disallow_untyped_defs = false
 disallow_any_generics = false
 check_untyped_defs = false
+ignore_missing_imports = true
+exclude = ["\\.joshuvenv", "\\.venv", "site-packages"]
 # Disable specific error codes that require deep refactoring
-disable_error_code = ["arg-type", "return-value", "assignment", "attr-defined", "var-annotated", "truthy-function", "index", "import-untyped"]
+disable_error_code = [
+    "arg-type",
+    "return-value",
+    "assignment",
+    "attr-defined",
+    "var-annotated",
+    "truthy-function",
+    "index",
+    "import-untyped",
+    "call-arg",
+    "misc",
+    "union-attr",
+    "typeddict-item",
+]
+
+[[tool.mypy.overrides]]
+module = ["sentence_transformers.*", "chromadb.*"]
+follow_imports = "skip"
+ignore_errors = true

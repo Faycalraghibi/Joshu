@@ -105,11 +105,13 @@ class ProcessInfo:
     # Started with interactive=true: bash_input writes to it
     send_input: Optional[Callable[[bytes], None]] = None
     close_input: Optional[Callable[[], None]] = None
+    close_log: Optional[Callable[[], None]] = None
     terminal: bool = False  # a pseudo-terminal (Linux, macOS), else pipes
 
 
 # Background process registry
 _background_processes: Dict[str, ProcessInfo] = {}
+_background_processes_lock = threading.Lock()
 
 
 def is_command_allowed(command: str) -> Tuple[bool, str]:
@@ -462,17 +464,32 @@ def run_detachable(
     lock = threading.Lock()
     buffers: Dict[str, List[str]] = {"stdout": [], "stderr": []}
     sink: List[Any] = []  # the log file, once moved to the background
+    detached = [False]
+    remaining_readers = [2]
 
     def drain(stream: Any, name: str) -> None:
-        for chunk in iter(stream.readline, ""):
+        try:
+            for chunk in iter(stream.readline, ""):
+                with lock:
+                    buffers[name].append(chunk)
+                    if sink and not sink[0].closed:
+                        try:
+                            sink[0].write(chunk.encode("utf-8", "replace"))
+                            sink[0].flush()
+                        except ValueError:
+                            pass
+                    is_foreground = not detached[0]
+                if is_foreground:
+                    _show_live(chunk)
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
             with lock:
-                buffers[name].append(chunk)
-                if sink:
-                    sink[0].write(chunk.encode("utf-8", "replace"))
-                    sink[0].flush()
-            if not sink:
-                _show_live(chunk)
-        stream.close()
+                remaining_readers[0] -= 1
+                if remaining_readers[0] == 0 and sink:
+                    _close_sink_locked(sink)
 
     args, use_shell = _command_line(command, cwd)
     try:
@@ -517,7 +534,16 @@ def run_detachable(
             if process.poll() is not None:
                 break
             if _detach_requested.is_set():
-                return _detach(process, command, lock, buffers, sink)
+                return _detach(
+                    process,
+                    command,
+                    lock,
+                    buffers,
+                    sink,
+                    readers=readers,
+                    remaining_readers=remaining_readers,
+                    detached=detached,
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 _kill_process_tree(process)
@@ -551,26 +577,59 @@ def run_detachable(
     }
 
 
+def _close_sink_locked(sink: List[Any]) -> None:
+    """Close and clear the detached log file handle (caller holds the drain lock)."""
+    while sink:
+        handle = sink.pop()
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
 def _detach(
-    process: Any, command: str, lock: Any, buffers: Dict[str, List[str]], sink: List[Any]
+    process: Any,
+    command: str,
+    lock: Any,
+    buffers: Dict[str, List[str]],
+    sink: List[Any],
+    readers: Optional[List[threading.Thread]] = None,
+    remaining_readers: Optional[List[int]] = None,
+    detached: Optional[List[bool]] = None,
 ) -> Dict[str, Any]:
     process_id = str(uuid4())[:8]
     log_path = Path(tempfile.gettempdir()) / f"joshu-bg-{process_id}.log"
     with lock:
+        if detached is not None:
+            detached[0] = True
         so_far = "".join(buffers["stdout"]) + "".join(buffers["stderr"])
+        encoded = so_far.encode("utf-8", "replace")
         log = open(log_path, "wb")
-        log.write(so_far.encode("utf-8", "replace"))
+        log.write(encoded)
         log.flush()
-        sink.append(log)
-    _background_processes[process_id] = ProcessInfo(
-        process_id=process_id,
-        command=command,
-        pid=process.pid,
-        started_at=datetime.now().isoformat(),
-        process=process,
-        log_path=log_path,
-        read_offset=len(so_far.encode("utf-8", "replace")),
-    )
+        if remaining_readers is not None and remaining_readers[0] <= 0:
+            log.close()
+        else:
+            sink.append(log)
+
+    def close_log() -> None:
+        if readers:
+            for reader in readers:
+                reader.join(timeout=2)
+        with lock:
+            _close_sink_locked(sink)
+
+    with _background_processes_lock:
+        _background_processes[process_id] = ProcessInfo(
+            process_id=process_id,
+            command=command,
+            pid=process.pid,
+            started_at=datetime.now().isoformat(),
+            process=process,
+            log_path=log_path,
+            read_offset=len(encoded),
+            close_log=close_log,
+        )
     logger.info(f"Moved to the background (Ctrl+B): {process_id} {command}")
     tail = so_far[-2000:]
     return {
@@ -747,7 +806,8 @@ def start_background_process(
             close_input=close_input,
             terminal=terminal,
         )
-        _background_processes[process_id] = info
+        with _background_processes_lock:
+            _background_processes[process_id] = info
 
         logger.info(f"Started background process {process_id}: {command}")
 
@@ -784,13 +844,14 @@ def get_process_status(process_id: str) -> Dict[str, Any]:
     Returns:
         Dictionary with process status
     """
-    if process_id not in _background_processes:
+    with _background_processes_lock:
+        info = _background_processes.get(process_id)
+    if info is None:
         return {
             "success": False,
             "error": f"Process not found: {process_id}",
         }
 
-    info = _background_processes[process_id]
     poll = info.process.poll()
     result: Dict[str, Any] = {
         "success": True,
@@ -836,12 +897,15 @@ def peek_process_output(info: ProcessInfo, limit: int = 65536) -> str:
 
 def running_background_count() -> int:
     """Background processes still running."""
-    return sum(1 for p in _background_processes.values() if p.process.poll() is None)
+    with _background_processes_lock:
+        processes = list(_background_processes.values())
+    return sum(1 for p in processes if p.process.poll() is None)
 
 
 def list_background_processes() -> List[ProcessInfo]:
     """Background processes started in this session, oldest first."""
-    return list(_background_processes.values())
+    with _background_processes_lock:
+        return list(_background_processes.values())
 
 
 def stop_background_process(process_id: str) -> Dict[str, Any]:
@@ -854,20 +918,24 @@ def stop_background_process(process_id: str) -> Dict[str, Any]:
     Returns:
         Dictionary with stop result
     """
-    if process_id not in _background_processes:
+    with _background_processes_lock:
+        info = _background_processes.get(process_id)
+    if info is None:
         return {
             "success": False,
             "error": f"Process not found: {process_id}",
         }
 
-    info = _background_processes[process_id]
     if info.close_input is not None:
         try:
             info.close_input()
         except OSError:
             pass
     if info.process.poll() is not None:
-        del _background_processes[process_id]
+        with _background_processes_lock:
+            _background_processes.pop(process_id, None)
+        if info.close_log is not None:
+            info.close_log()
         _remove_log(info)
         return {"success": True, "message": f"Process {process_id} had already finished"}
 
@@ -878,7 +946,10 @@ def stop_background_process(process_id: str) -> Dict[str, Any]:
             info.process.wait(timeout=5)
         except subprocess.TimeoutExpired:
             info.process.kill()
-        del _background_processes[process_id]
+        with _background_processes_lock:
+            _background_processes.pop(process_id, None)
+        if info.close_log is not None:
+            info.close_log()
         _remove_log(info)
         return {"success": True, "message": f"Process {process_id} stopped"}
     except Exception as e:
@@ -1021,13 +1092,15 @@ def bash_output_tool(
 ) -> Dict[str, Any]:
     if timeout is None:
         timeout = 60 if until else 0
-    if (until or timeout) and process_id in _background_processes:
+    with _background_processes_lock:
+        info = _background_processes.get(process_id)
+    if (until or timeout) and info is not None:
         try:
             pattern = re.compile(until) if until else None
         except re.error as e:
             return {"success": False, "error": f"Invalid regex for until: {e}"}
         waited, matched = wait_for_output(
-            _background_processes[process_id], pattern, min(max(0, int(timeout)), MAX_WAIT_SECONDS)
+            info, pattern, min(max(0, int(timeout)), MAX_WAIT_SECONDS)
         )
         result = get_process_status(process_id)
         result["waited_seconds"] = round(waited, 1)
@@ -1106,7 +1179,8 @@ def bash_input_tool(
     key: Optional[str] = None,
     wait: int = 2,
 ) -> Dict[str, Any]:
-    info = _background_processes.get(process_id)
+    with _background_processes_lock:
+        info = _background_processes.get(process_id)
     if info is None:
         return {"success": False, "error": f"Process not found: {process_id}"}
     if info.send_input is None:

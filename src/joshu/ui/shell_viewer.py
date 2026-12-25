@@ -248,12 +248,21 @@ def run_viewer(viewer: Optional[ShellViewer] = None, **app_options: Any) -> None
             "message": "ansiyellow",
         }
     )
-    app: Application = Application(
-        layout=Layout(Window(FormattedTextControl(text, focusable=True), wrap_lines=False)),
-        key_bindings=keys,
-        style=style,
-        full_screen=True,
-        refresh_interval=0.5,
-        **app_options,
-    )
-    app.run()
+
+    def _build_app() -> Application:
+        return Application(
+            layout=Layout(Window(FormattedTextControl(text, focusable=True), wrap_lines=False)),
+            key_bindings=keys,
+            style=style,
+            full_screen=True,
+            refresh_interval=0.5,
+            **app_options,
+        )
+
+    from joshu.ui.interactive.tui import active_tui
+
+    tui = active_tui()
+    if tui is not None and not app_options:
+        tui.run_sub_app(_build_app)
+    else:
+        _build_app().run()

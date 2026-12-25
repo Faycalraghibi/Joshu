@@ -580,30 +580,3 @@ def _load_from_mcp_json(registry) -> int:
                 logger.error(f"Failed to read {mcp_json_path}: {e}")
 
     return loaded_count
-
-
-def initialize_mcp_on_startup() -> None:
-    """
-    Initialize MCP integration on Joshu startup.
-
-    Called during application initialization if mcp_enabled is True.
-    """
-    config_manager = get_config_manager()
-
-    if not config_manager.get("mcp_enabled", True):
-        logger.debug("MCP integration disabled")
-        return
-
-    # Load servers from config
-    load_mcp_servers_from_config()
-
-    # Auto-discover if configured
-    if config_manager.get("mcp_discovery_on_startup", True):
-        from joshu.mcp.discovery import register_mcp_tools_with_joshu
-
-        try:
-            count = run_on_mcp_loop(register_mcp_tools_with_joshu())
-            if count > 0:
-                logger.info(f"Registered {count} MCP tools on startup")
-        except Exception as e:
-            logger.warning(f"Failed to discover MCP tools on startup: {e}")

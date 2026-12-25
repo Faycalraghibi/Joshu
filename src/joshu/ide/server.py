@@ -105,6 +105,7 @@ class IDEServer:
         self.config = config or ServerConfig()
         self.context = IdeContext()
         self.proposals: Dict[str, DiffProposal] = {}
+        self._lock = threading.Lock()
         self._server = None
         self._port: int = 0
         self._running = False
@@ -159,23 +160,26 @@ class IDEServer:
             description=description,
         )
         # Keep the last decided proposals only
-        for old_id in [p.proposal_id for p in self.proposals.values() if p.status != "pending"][
-            :-20
-        ]:
-            del self.proposals[old_id]
-        self.proposals[proposal.proposal_id] = proposal
+        with self._lock:
+            for old_id in [p.proposal_id for p in self.proposals.values() if p.status != "pending"][
+                :-20
+            ]:
+                del self.proposals[old_id]
+            self.proposals[proposal.proposal_id] = proposal
         return proposal
 
     def wait(self, proposal: DiffProposal, timeout: Optional[float] = None) -> str:
         """Block until the proposal is accepted or rejected; its status ("pending" on timeout)."""
         proposal.decided.wait(timeout)
-        return proposal.status
+        with self._lock:
+            return proposal.status
 
     def cancel(self, proposal: DiffProposal) -> None:
         """Withdraw a proposal (answered in the terminal instead)."""
-        if proposal.status == "pending":
-            proposal.status = "cancelled"
-            proposal.decided.set()
+        with self._lock:
+            if proposal.status == "pending":
+                proposal.status = "cancelled"
+                proposal.decided.set()
 
     async def start(self) -> int:
         """
@@ -254,25 +258,28 @@ class IDEServer:
                     return
                 status = 200
                 if self.path == "/context":
-                    response: Dict[str, Any] = server_instance.context.to_dict()
+                    with server_instance._lock:
+                        response: Dict[str, Any] = server_instance.context.to_dict()
                 elif self.path == "/health":
                     response = {"status": "healthy", "port": server_instance._port}
                 elif self.path == "/diff/pending":
                     # The extension polls this: it is connected
                     server_instance.extension_seen = time.monotonic()
-                    response = {
-                        "proposals": [
-                            p.summary()
-                            for p in list(server_instance.proposals.values())
-                            if p.status == "pending"
-                        ]
-                    }
+                    with server_instance._lock:
+                        response = {
+                            "proposals": [
+                                p.summary()
+                                for p in server_instance.proposals.values()
+                                if p.status == "pending"
+                            ]
+                        }
                 elif self.path.startswith("/diff/") and self.path.count("/") == 2:
-                    found = server_instance.proposals.get(self.path.split("/")[2])
-                    if found is None:
-                        response, status = {"error": "not found"}, 404
-                    else:
-                        response = found.to_dict()
+                    with server_instance._lock:
+                        found = server_instance.proposals.get(self.path.split("/")[2])
+                        if found is None:
+                            response, status = {"error": "not found"}, 404
+                        else:
+                            response = found.to_dict()
                 else:
                     response, status = {"error": "not found"}, 404
 
@@ -301,42 +308,48 @@ class IDEServer:
 
     def _update_context(self, data: Dict[str, Any]) -> None:
         """Update IDE context from incoming data."""
-        if "workspace_path" in data or "workspacePath" in data:
-            self.context.workspace_path = data.get("workspace_path", data.get("workspacePath", ""))
-        if "recent_files" in data or "recentFiles" in data:
-            recent = data.get("recent_files", data.get("recentFiles", []))
-            self.context.recent_files = list(recent)[:10]  # Limit to 10
-        if "active_file" in data or "activeFile" in data:
-            self.context.active_file = data.get("active_file", data.get("activeFile"))
-        if "cursor_position" in data or "cursorPosition" in data:
-            pos = data.get("cursor_position") or data.get("cursorPosition") or {}
-            self.context.cursor_line = pos.get("line", 0)
-            self.context.cursor_column = pos.get("column", 0)
-        if "selected_text" in data or "selectedText" in data:
-            # Limit selected text to 16KB
-            selected = data.get("selected_text", data.get("selectedText", "")) or ""
-            self.context.selected_text = selected[:16384]
+        with self._lock:
+            if "workspace_path" in data or "workspacePath" in data:
+                self.context.workspace_path = data.get(
+                    "workspace_path", data.get("workspacePath", "")
+                )
+            if "recent_files" in data or "recentFiles" in data:
+                recent = data.get("recent_files", data.get("recentFiles", []))
+                self.context.recent_files = list(recent)[:10]  # Limit to 10
+            if "active_file" in data or "activeFile" in data:
+                self.context.active_file = data.get("active_file", data.get("activeFile"))
+            if "cursor_position" in data or "cursorPosition" in data:
+                pos = data.get("cursor_position") or data.get("cursorPosition") or {}
+                self.context.cursor_line = pos.get("line", 0)
+                self.context.cursor_column = pos.get("column", 0)
+            if "selected_text" in data or "selectedText" in data:
+                # Limit selected text to 16KB
+                selected = data.get("selected_text", data.get("selectedText", "")) or ""
+                self.context.selected_text = selected[:16384]
 
-        self.context.updated_at = datetime.now().isoformat()
-        self._emit("context_update", self.context)
+            self.context.updated_at = datetime.now().isoformat()
+            context = self.context
+        self._emit("context_update", context)
 
     def _accept_diff(self, proposal_id: str) -> bool:
         """Accept a pending diff proposal; False if there is none."""
-        proposal = self.proposals.get(proposal_id)
-        if proposal is None or proposal.status != "pending":
-            return False
-        proposal.status = "accepted"
-        proposal.decided.set()
+        with self._lock:
+            proposal = self.proposals.get(proposal_id)
+            if proposal is None or proposal.status != "pending":
+                return False
+            proposal.status = "accepted"
+            proposal.decided.set()
         self._emit("diff_accepted", proposal)
         return True
 
     def _reject_diff(self, proposal_id: str) -> bool:
         """Reject a pending diff proposal; False if there is none."""
-        proposal = self.proposals.get(proposal_id)
-        if proposal is None or proposal.status != "pending":
-            return False
-        proposal.status = "rejected"
-        proposal.decided.set()
+        with self._lock:
+            proposal = self.proposals.get(proposal_id)
+            if proposal is None or proposal.status != "pending":
+                return False
+            proposal.status = "rejected"
+            proposal.decided.set()
         self._emit("diff_rejected", proposal)
         return True
 
@@ -369,7 +382,9 @@ class IDEServer:
 
     def stop_sync(self) -> None:
         """Stop the IDE server (pending reviews are withdrawn)."""
-        for proposal in list(self.proposals.values()):
+        with self._lock:
+            proposals = list(self.proposals.values())
+        for proposal in proposals:
             self.cancel(proposal)
         self._running = False
         if self._server:
