@@ -17,6 +17,11 @@ from joshu.core.permissions import EDIT_TOOLS, PermissionMode
 from joshu.core.tool_executor import ToolExecutor
 from joshu.core.tool_registry import ToolSpec
 
+if TYPE_CHECKING:
+    from joshu.core.agent_types import AgentHost as _AgentMixinBase
+else:
+    _AgentMixinBase = object
+
 logger = logging.getLogger(__name__)
 
 # Identical calls with identical results in a row: warn the model, then stop
@@ -118,16 +123,13 @@ def truncate_output(text: str, limit: int) -> str:
     return f"{text[:head]}\n\n... [{omitted} characters omitted] ...\n\n{text[-tail:]}"
 
 
-class AgentPipelineMixin:
+class AgentPipelineMixin(_AgentMixinBase):
     """Tool preparation, permission/hook gating, parallel execution, and post-edit diagnostics."""
 
     if TYPE_CHECKING:
         _last_call: Optional[tuple]
         _repeats: int
         _auto_client: Optional[Any]
-
-        def __getattr__(self, name: str) -> Any:
-            raise AttributeError(name)
 
     def _run_tool_calls(self, calls: List[ToolCall]) -> None:
         self._run_tool_batches(calls)

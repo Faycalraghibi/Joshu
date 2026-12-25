@@ -94,9 +94,19 @@ WINDOWS_DANGEROUS_PATTERNS: List[Dict[str, str]] = [
 _SEPARATORS = re.compile(r"\|\||&&|;|\||&|\n|\$\(|\)|`")
 # Words that run the next word as the program
 _WRAPPERS = {"sudo", "doas", "env", "command", "builtin", "exec", "nohup", "time", "nice", "xargs"}
-_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
-_POWERSHELLS = {"powershell", "pwsh"}
-_INTERPRETERS = {"python", "python3", "py", "node", "perl", "ruby", "deno", "bun"}
+PROGRAM_SUFFIXES: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com")
+POSIX_SHELLS: frozenset[str] = frozenset({"bash", "sh", "zsh", "dash", "ksh", "fish"})
+POWERSHELL_PROGRAMS: frozenset[str] = frozenset({"powershell", "pwsh"})
+CODE_INTERPRETERS: frozenset[str] = frozenset(
+    {"python", "python3", "py", "node", "perl", "ruby", "deno", "bun", "php"}
+)
+PACKAGE_RUNNERS: frozenset[str] = frozenset({"npx", "uvx", "pipx"})
+SHELL_INTERPRETERS: frozenset[str] = (
+    POSIX_SHELLS | POWERSHELL_PROGRAMS | frozenset({"cmd"}) | CODE_INTERPRETERS | PACKAGE_RUNNERS
+)
+_SHELLS = POSIX_SHELLS
+_POWERSHELLS = POWERSHELL_PROGRAMS
+_INTERPRETERS = CODE_INTERPRETERS
 _DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod"}
 # Deletes and other destructive programs on any platform: Windows also runs
 # Git Bash, and PowerShell has rm and del as aliases
@@ -149,12 +159,21 @@ def _words(part: str) -> List[str]:
         return text.split()
 
 
-def _program_name(word: str) -> str:
+def program_name(word: str, *, suffixes: tuple[str, ...] = PROGRAM_SUFFIXES) -> str:
+    """Normalize a command word to its lowercase program basename without suffixes."""
     name = re.split(r"[/\\]", word)[-1].lower()
-    for suffix in (".exe", ".cmd", ".bat", ".com"):
+    for suffix in suffixes:
         if name.endswith(suffix):
             return name[: -len(suffix)]
     return name
+
+
+def is_shell_interpreter(word: str) -> bool:
+    """True when `word` names a shell, script interpreter, or package runner."""
+    return program_name(word) in SHELL_INTERPRETERS
+
+
+_program_name = program_name
 
 
 def command_programs(command: str, depth: int = 0) -> List[tuple]:
@@ -163,7 +182,7 @@ def command_programs(command: str, depth: int = 0) -> List[tuple]:
     for part in _SEPARATORS.split(command):
         words = _words(part)
         while words:
-            first = _program_name(words[0])
+            first = program_name(words[0])
             if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
                 words = words[1:]  # FOO=1 cmd
             elif first in _WRAPPERS:
@@ -174,7 +193,7 @@ def command_programs(command: str, depth: int = 0) -> List[tuple]:
                 break
         if not words:
             continue
-        program, args = _program_name(words[0]), words[1:]
+        program, args = program_name(words[0]), words[1:]
         found.append((program, args))
         if depth >= 3:
             continue
@@ -242,7 +261,7 @@ def destructive_reasons(command: str) -> List[str]:
             for flag in ("-exec", "-execdir", "-ok"):
                 if flag in lowered:
                     target = lowered[lowered.index(flag) + 1 :][:1]
-                    if target and _program_name(target[0]) in DESTRUCTIVE_PROGRAMS:
+                    if target and program_name(target[0]) in DESTRUCTIVE_PROGRAMS:
                         reasons.append(
                             "Command includes potentially destructive operation: "
                             f"find {flag} {target[0]}"

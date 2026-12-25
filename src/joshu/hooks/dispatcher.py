@@ -10,6 +10,7 @@ import json
 import logging
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -23,17 +24,6 @@ DEFAULT_HOOK_TIMEOUT = 10
 
 # Events whose hooks may add context to the conversation with plain stdout
 CONTEXT_EVENTS = {HookEvent.BEFORE_AGENT, HookEvent.SESSION_START}
-
-
-@dataclass
-class HookConfig:
-    """Configuration for the hook system."""
-
-    enabled: bool = True
-    timeout: int = DEFAULT_HOOK_TIMEOUT
-    hooks_dir: Optional[Path] = None
-
-    hooks: Dict[HookEvent, List[Path]] = field(default_factory=dict)
 
 
 @dataclass
@@ -71,37 +61,12 @@ class HookDispatcher:
     - exit code: 0=allow, 2=block, other=warn
     """
 
-    _instance: Optional["HookDispatcher"] = None
-
-    def __new__(cls) -> "HookDispatcher":
-        """Ensure singleton instance."""
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._hooks = {}
-            cls._instance._config = HookConfig()
-            cls._instance._python_hooks = {}
-        return cls._instance
-
-    def __init__(self):
+    def __init__(self, *, enabled: bool = True, timeout: int = DEFAULT_HOOK_TIMEOUT) -> None:
         """Initialize the dispatcher."""
-        if not hasattr(self, "_initialized"):
-            self._hooks: Dict[HookEvent, List[RegisteredHook]] = {}
-            self._config = HookConfig()
-            self._python_hooks: Dict[HookEvent, List[Callable]] = {}
-            self._initialized = True
-
-    @property
-    def config(self) -> HookConfig:
-        """Get hook configuration."""
-        return self._config
-
-    def configure(self, config: HookConfig) -> None:
-        """Set hook configuration."""
-        self._config = config
-
-        for event, paths in config.hooks.items():
-            for path in paths:
-                self.register_hook(event, path)
+        self._hooks: Dict[HookEvent, List[RegisteredHook]] = {}
+        self._python_hooks: Dict[HookEvent, List[Callable[[HookPayload], HookResponse]]] = {}
+        self.enabled: bool = enabled
+        self.timeout: int = timeout
 
     def register_hook(
         self,
@@ -187,6 +152,7 @@ class HookDispatcher:
         prompt: str,
         timeout: Optional[int] = None,
         matcher: Optional[str] = None,
+        on_failure: str = "allow",
     ) -> None:
         """Register a hook a model decides (see joshu.hooks.prompt_hooks)."""
         hook = RegisteredHook(
@@ -195,6 +161,7 @@ class HookDispatcher:
             timeout=timeout,
             matcher=matcher,
             prompt=prompt,
+            on_failure=on_failure,
         )
         self._hooks.setdefault(event, []).append(hook)
         logger.info(f"Registered prompt hook for {event.value}")
@@ -236,25 +203,6 @@ class HookDispatcher:
         self._python_hooks[event].append(handler)
         logger.info(f"Registered Python hook for {event.value}")
 
-    def unregister_hook(self, event: HookEvent, script_path: Path) -> bool:
-        """
-        Unregister a hook script.
-
-        Args:
-            event: Event type
-            script_path: Path to hook script
-
-        Returns:
-            True if unregistered successfully
-        """
-        if event not in self._hooks:
-            return False
-
-        original_len = len(self._hooks[event])
-        self._hooks[event] = [h for h in self._hooks[event] if h.script_path != script_path]
-
-        return len(self._hooks[event]) < original_len
-
     def dispatch(
         self,
         event: HookEvent,
@@ -270,7 +218,7 @@ class HookDispatcher:
         Returns:
             Combined result from all hooks
         """
-        if not self._config.enabled:
+        if not self.enabled:
             return HookResult(success=True, allowed=True)
 
         script_hooks = self._hooks.get(event, [])
@@ -375,7 +323,12 @@ class HookDispatcher:
             if hook.prompt is not None:
                 from joshu.hooks.prompt_hooks import run_prompt_hook
 
-                return run_prompt_hook(hook.prompt, payload_json, hook.timeout)
+                return run_prompt_hook(
+                    hook.prompt,
+                    payload_json,
+                    hook.timeout,
+                    on_failure=hook.on_failure,
+                )
             if hook.url is not None:
                 return self._execute_http(hook, payload, payload_json)
 
@@ -387,13 +340,16 @@ class HookDispatcher:
             else:
                 argv = [str(hook.script_path)]
 
+            from joshu.core.secrets import child_environment
+
             result = subprocess.run(
                 argv,
                 shell=bool(hook.command),
                 input=payload_json,
                 capture_output=True,
                 text=True,
-                timeout=hook.timeout or self._config.timeout,
+                timeout=hook.timeout or self.timeout,
+                env=child_environment(),
             )
 
             exit_code = result.returncode
@@ -467,7 +423,7 @@ class HookDispatcher:
                 str(hook.url),
                 content=body.encode("utf-8"),
                 headers=headers,
-                timeout=hook.timeout or self._config.timeout,
+                timeout=hook.timeout or self.timeout,
             )
         except httpx.HTTPError as e:
             logger.error(f"HTTP hook {hook.url} failed: {e}")
@@ -531,6 +487,7 @@ class HookDispatcher:
 
 
 _dispatcher: Optional[HookDispatcher] = None
+_dispatcher_lock = threading.Lock()
 
 
 def get_hook_dispatcher() -> HookDispatcher:
@@ -541,9 +498,17 @@ def get_hook_dispatcher() -> HookDispatcher:
         HookDispatcher singleton
     """
     global _dispatcher
-    if _dispatcher is None:
-        _dispatcher = HookDispatcher()
-    return _dispatcher
+    with _dispatcher_lock:
+        if _dispatcher is None:
+            _dispatcher = HookDispatcher()
+        return _dispatcher
+
+
+def reset_hook_dispatcher() -> None:
+    """Reset the global hook dispatcher singleton."""
+    global _dispatcher
+    with _dispatcher_lock:
+        _dispatcher = None
 
 
 def dispatch_session_start(session_id: str, data: Dict[str, Any]) -> HookResult:
@@ -743,11 +708,19 @@ def _register_hooks(dispatcher: Any, settings: Dict[str, Any], where: str) -> Li
                 dispatcher.register_command_hook(event, entry.strip())
             elif isinstance(entry, dict) and str(entry.get("prompt", "")).strip():
                 timeout = entry.get("timeout")
+                on_failure = str(entry.get("on_failure", "allow")).strip().lower()
+                if on_failure not in ("allow", "block"):
+                    problems.append(
+                        f"{where}.{event_name}: on_failure must be allow or block, "
+                        f"not {entry.get('on_failure')!r}"
+                    )
+                    continue
                 dispatcher.register_prompt_hook(
                     event,
                     str(entry["prompt"]).strip(),
                     timeout=timeout if isinstance(timeout, int) and timeout > 0 else None,
                     matcher=str(entry["matcher"]) if entry.get("matcher") else None,
+                    on_failure=on_failure,
                 )
             elif isinstance(entry, dict) and str(entry.get("url", "")).strip():
                 url = str(entry["url"]).strip()

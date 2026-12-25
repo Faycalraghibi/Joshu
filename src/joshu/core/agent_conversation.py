@@ -24,6 +24,11 @@ from joshu.core.permissions import PermissionMode
 from joshu.core.skills import skills_prompt
 from joshu.core.system_prompt import build_system_prompt
 
+if TYPE_CHECKING:
+    from joshu.core.agent_types import AgentHost as _AgentMixinBase
+else:
+    _AgentMixinBase = object
+
 logger = logging.getLogger(__name__)
 
 MAX_TRACE = 5000  # trace entries kept per conversation
@@ -205,7 +210,7 @@ class Rewind:
     restore_point: Optional[str] = None
 
 
-class AgentConversationMixin:
+class AgentConversationMixin(_AgentMixinBase):
     """Conversation state, compaction, verification, system prompt assembly, and trace/cost tracking."""
 
     if TYPE_CHECKING:
@@ -216,9 +221,6 @@ class AgentConversationMixin:
         _session_started: bool
         _asked_self_check: bool
         _repo_map_text: Optional[str]
-
-        def __getattr__(self, name: str) -> Any:
-            raise AttributeError(name)
 
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode; the system prompt is updated to match."""

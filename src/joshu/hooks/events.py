@@ -16,13 +16,14 @@ class HookEvent(str, Enum):
     - SESSION_END: End of a session
     - BEFORE_AGENT: Before agent processes a prompt
     - AFTER_AGENT: After agent generates a response
-    - BEFORE_MODEL: Before sending request to LLM
-    - AFTER_MODEL: After receiving response from LLM
-    - BEFORE_TOOL_SELECTION: Before selecting tools for a request
     - BEFORE_TOOL: Before executing a specific tool
     - AFTER_TOOL: After a tool has been executed
+    - AFTER_TOOL_FAILURE: After a tool call fails
+    - PERMISSION_REQUEST: Before asking the user to approve a tool call
     - PRE_COMPRESS: Before context window compression
     - NOTIFICATION: When a notification/permission fires
+    - STOP: Before the agent finishes a request
+    - SUBAGENT_STOP: After a sub-agent finishes its task
     """
 
     # Session lifecycle
@@ -33,12 +34,7 @@ class HookEvent(str, Enum):
     BEFORE_AGENT = "before_agent"
     AFTER_AGENT = "after_agent"
 
-    # Model interaction
-    BEFORE_MODEL = "before_model"
-    AFTER_MODEL = "after_model"
-
     # Tool execution
-    BEFORE_TOOL_SELECTION = "before_tool_selection"
     BEFORE_TOOL = "before_tool"
     AFTER_TOOL = "after_tool"
     # A tool call failed (after after_tool); context from hooks goes to the model

@@ -23,6 +23,11 @@ from joshu.core.skills import (
 )
 from joshu.core.tool_registry import ToolSpec
 
+if TYPE_CHECKING:
+    from joshu.core.agent_types import AgentHost as _AgentMixinBase
+else:
+    _AgentMixinBase = object
+
 logger = logging.getLogger(__name__)
 
 # exit_plan_mode: the user's choices, and the mode each one switches to
@@ -39,16 +44,13 @@ EXIT_PLAN_PROMPT = (
 )
 
 
-class AgentToolsMixin:
+class AgentToolsMixin(_AgentMixinBase):
     """Local tool factories, deferred tool resolution, and cached OpenAI tool schemas."""
 
     if TYPE_CHECKING:
         _tools_cache: Optional[List[Dict[str, Any]]]
         _tools_cache_key: Optional[tuple]
         team: Optional[Any]
-
-        def __getattr__(self, name: str) -> Any:
-            raise AttributeError(name)
 
     def tool_specs(self) -> List[ToolSpec]:
         """Tools offered to the model (deferred tools only once loaded)."""
