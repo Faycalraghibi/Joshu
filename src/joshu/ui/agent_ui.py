@@ -20,15 +20,34 @@ from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from joshu.core.agent import Agent, AgentEvents, AgentResponse
+from joshu.core.agent import Agent as Agent
+from joshu.core.agent import AgentEvents, AgentResponse
 from joshu.core.config import get_config_manager
 from joshu.core.llm_client import AssistantTurn
 from joshu.core.permissions import (
     ApprovalChoice,
     ApprovalRequest,
-    PermissionManager,
-    PermissionMode,
 )
+from joshu.core.permissions import PermissionManager as PermissionManager
+from joshu.core.permissions import PermissionMode as PermissionMode
+from joshu.ui.agent_factory import _start_ide_integration as _start_ide_integration
+from joshu.ui.agent_factory import create_console_agent as create_console_agent
+from joshu.ui.approvals import OTHER as OTHER
+from joshu.ui.approvals import _always_scope as _always_scope
+from joshu.ui.approvals import _ask_feedback as _ask_feedback
+from joshu.ui.approvals import _ask_one as _ask_one
+from joshu.ui.approvals import _ask_typed as _ask_typed
+from joshu.ui.approvals import _choose as _choose
+from joshu.ui.approvals import _option_label as _option_label
+from joshu.ui.diff_render import MAX_DIFF_LINES as MAX_DIFF_LINES
+from joshu.ui.diff_render import MAX_EXPANDED_DIFF_LINES as MAX_EXPANDED_DIFF_LINES
+from joshu.ui.diff_render import Diff as Diff
+from joshu.ui.diff_render import _diff_length as _diff_length
+from joshu.ui.diff_render import _diff_stats as _diff_stats
+from joshu.ui.diff_render import _file_link as _file_link
+from joshu.ui.diff_render import _relative as _relative
+from joshu.ui.diff_render import new_file_diff as new_file_diff
+from joshu.ui.diff_render import render_diff as render_diff
 from joshu.ui.theme import GLYPH, SPINNER_FRAMES, current_theme, style
 
 # Argument shown next to the tool name, per tool
@@ -79,8 +98,6 @@ TOOL_LABELS = {
 
 RESULT = "  ⎿  "
 RESULT_INDENT = "     "
-MAX_DIFF_LINES = 24
-MAX_EXPANDED_DIFF_LINES = 400
 MAX_OUTPUT_LINES = 4
 LIVE_REFRESH_MIN_INTERVAL = 0.02
 
@@ -147,7 +164,12 @@ def _one_line(text: str, width: int) -> str:
 
 
 def input_box(
-    width: int, typed: str, queued: List[str], cursor: Optional[int] = None
+    width: int,
+    typed: str,
+    queued: List[str],
+    cursor: Optional[int] = None,
+    *,
+    hint_text: Optional[str] = None,
 ) -> List[Text]:
     """
     The input box drawn under the working line while a request runs, so the
@@ -175,7 +197,7 @@ def input_box(
         hint = "enter queues it for when this ends"
     else:
         hint = "enter queues a message · /btw <question> asks now"
-    mode = input_hint()
+    mode = input_hint() if hint_text is None else hint_text
     line = "  " + hint + (f"  ·  {mode}" if mode else "")
     rows.append(Text(line, style="dim", no_wrap=True, overflow="ellipsis"))
     return rows
@@ -184,10 +206,25 @@ def input_box(
 class _Working:
     """Working indicator with elapsed time, re-rendered by rich.live."""
 
-    def __init__(self, label: str = "Thinking") -> None:
+    def __init__(
+        self,
+        label: str = "Thinking",
+        queued_messages_fn: Optional[Callable[[], List[str]]] = None,
+        input_hint_fn: Optional[Callable[[], str]] = None,
+    ) -> None:
         self.started = time.monotonic()
         self.label = label
         self.chars = 0  # streamed text so far, for the output-token estimate
+        self._queued_messages_fn = queued_messages_fn
+        self._input_hint_fn = input_hint_fn
+
+    def _get_queued_messages(self) -> List[str]:
+        fn = self._queued_messages_fn if self._queued_messages_fn is not None else queued_messages
+        return list(fn())
+
+    def _get_input_hint(self) -> str:
+        fn = self._input_hint_fn if self._input_hint_fn is not None else input_hint
+        return fn()
 
     def __rich_console__(self, console, options):
         elapsed = time.monotonic() - self.started
@@ -198,9 +235,9 @@ class _Working:
         shells = _running_shells()
         if shells:
             details.append(f"{shells} shell{'s' if shells != 1 else ''} running")
-        queued = len(queued_messages())
+        queued = self._get_queued_messages()
         if queued:
-            details.append(f"{queued} queued")
+            details.append(f"{len(queued)} queued")
         from joshu.tools.shell_tool import foreground_running, foreground_tail
 
         running = foreground_running()
@@ -221,7 +258,11 @@ class _Working:
 
         if listening():  # interactive mode: keys typed now are read
             yield from input_box(
-                options.max_width, typing_now(), queued_messages(), typing_cursor()
+                options.max_width,
+                typing_now(),
+                queued,
+                typing_cursor(),
+                hint_text=self._get_input_hint(),
             )
 
 
@@ -360,14 +401,26 @@ def _locked(method):
 class ConsoleAgentUI(AgentEvents):
     """Shows the agent's replies and tool calls, and asks for approval."""
 
-    def __init__(self, console: Optional[Console] = None, quiet: bool = False) -> None:
+    def __init__(
+        self,
+        console: Optional[Console] = None,
+        quiet: bool = False,
+        queued_messages_fn: Optional[Callable[[], List[str]]] = None,
+        input_hint_fn: Optional[Callable[[], str]] = None,
+    ) -> None:
         """
         Args:
             console: Rich console to print to
             quiet: Show nothing but approval prompts (headless --print mode)
+            queued_messages_fn: Optional callback returning queued messages
+                (falls back to module-level ``queued_messages``)
+            input_hint_fn: Optional callback returning the input box mode hint
+                (falls back to module-level ``input_hint``)
         """
         self.console = console or Console()
         self.quiet = quiet
+        self.queued_messages_fn = queued_messages_fn
+        self.input_hint_fn = input_hint_fn
         # On a terminal, replies are rendered as Markdown while they stream;
         # otherwise text is written as it arrives
         self.rich_mode = self.console.is_terminal and not quiet
@@ -1037,12 +1090,24 @@ class ConsoleAgentUI(AgentEvents):
         self._pending_version += 1
         self._print_block(text)
 
+    def _get_queued_messages(self) -> List[str]:
+        fn = self.queued_messages_fn if self.queued_messages_fn is not None else queued_messages
+        return list(fn())
+
+    def _get_input_hint(self) -> str:
+        fn = self.input_hint_fn if self.input_hint_fn is not None else input_hint
+        return fn()
+
     def _start_spinner(self, label: str = "Thinking") -> None:
         if not self.rich_mode or self._live is not None or self._live_view is not None:
             return
         if label == "Thinking" and self._todo:
             label = self._todo
-        self._working = _Working(label)
+        self._working = _Working(
+            label,
+            queued_messages_fn=self._get_queued_messages,
+            input_hint_fn=self._get_input_hint,
+        )
         view = _StreamView(self, self._working)
         if self._external_live is not None:
             self._live_view = view
@@ -1082,20 +1147,6 @@ class ConsoleAgentUI(AgentEvents):
             self._mid_line = False
 
 
-def _always_scope(tool: str, label: str, arguments: Dict[str, Any]) -> str:
-    """What "don't ask again" covers (see PermissionManager._remember), or "" if nothing."""
-    from joshu.core.permissions import command_key
-
-    if tool == "run_shell_command":
-        key = command_key(str(arguments.get("command", "")))
-        return f"`{key}` commands" if key else ""
-    if tool in ("replace", "multi_edit", "notebook_edit", "apply_patch"):
-        return f"{label} edits" if tool == "notebook_edit" else "file edits"
-    if tool == "write_file":
-        return "creating files"
-    return label
-
-
 def _short(tokens: int) -> str:
     """1234 -> 1.2k, 12345 -> 12k."""
     if tokens < 1000:
@@ -1103,213 +1154,6 @@ def _short(tokens: int) -> str:
     if tokens < 10000:
         return f"{tokens / 1000:.1f}k"
     return f"{round(tokens / 1000)}k"
-
-
-class Diff(str):
-    """A diff kept for Ctrl+O: shown colored and in full."""
-
-
-def _diff_stats(diff: str) -> Tuple[int, int, int]:
-    """Single-pass (added, removed, total_body_lines) count for a unified diff."""
-    added = removed = total = 0
-    for line in diff.splitlines():
-        if line.startswith(("---", "+++", "@@")):
-            continue
-        total += 1
-        if line.startswith("+"):
-            added += 1
-        elif line.startswith("-"):
-            removed += 1
-    return added, removed, total
-
-
-def _diff_length(diff: str) -> int:
-    """Lines render_diff shows (headers and hunk markers aside)."""
-    return sum(1 for line in diff.splitlines() if not line.startswith(("---", "+++", "@@")))
-
-
-def new_file_diff(content: str) -> str:
-    """A new file's content as a diff of additions."""
-    lines = content.splitlines()
-    return f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)
-
-
-def _file_link(path: str) -> str:
-    """Markup for a path relative to the working directory, clickable (opens the file)."""
-    from pathlib import Path
-
-    shown = escape(_relative(path))
-    try:
-        uri = Path(path).resolve().as_uri()
-    except (ValueError, OSError):
-        return shown
-    return f"[link={uri}]{shown}[/link]"
-
-
-def render_diff(diff: str, limit: int, expandable: bool = False) -> Any:
-    """
-    A unified diff with line numbers: added lines green on a green background,
-    removed lines red on red, at most `limit` of them (`expandable`: say
-    Ctrl+O shows the rest).
-    """
-    theme = current_theme()
-    add_style = style(theme.diff_add)
-    remove_style = style(theme.diff_remove)
-    add_row = f"on {theme.diff_add_bg}" if theme.diff_add_bg else None
-    remove_row = f"on {theme.diff_remove_bg}" if theme.diff_remove_bg else None
-    rows: List[Tuple[str, Text, Optional[str]]] = []
-    old_no = new_no = 0
-    shown = hidden = 0
-    for line in diff.splitlines():
-        if line.startswith(("---", "+++")):
-            continue
-        if line.startswith("@@"):
-            try:
-                ranges = line.split("@@")[1].split()
-                old_no = int(ranges[0].split(",")[0].lstrip("-")) - 1
-                new_no = int(ranges[1].split(",")[0].lstrip("+")) - 1
-            except (IndexError, ValueError):
-                pass
-            if rows and shown < limit:
-                rows.append(("", Text("⋮", style="dim"), None))
-            continue
-        if shown >= limit:
-            hidden += 1
-            continue
-        shown += 1
-        if line.startswith("+"):
-            new_no += 1
-            rows.append((str(new_no), Text("+ " + line[1:], style=add_style), add_row))
-        elif line.startswith("-"):
-            old_no += 1
-            rows.append((str(old_no), Text("- " + line[1:], style=remove_style), remove_row))
-        else:
-            old_no += 1
-            new_no += 1
-            rows.append((str(new_no), Text("  " + line[1:], style="dim"), None))
-    # Colored rows span the width: the table fills it, the number column stays narrow
-    width = max((len(number) for number, _, _ in rows), default=1)
-    table = Table.grid(padding=(0, 1), expand=bool(add_row or remove_row))
-    table.add_column(justify="right", style="dim", no_wrap=True, width=width)
-    table.add_column(no_wrap=False, ratio=1)
-    for number, text, row_style in rows:
-        table.add_row(number, text, style=row_style)
-    if hidden:
-        more = f"… +{hidden} lines" + (" (ctrl+o to expand)" if expandable else "")
-        table.add_row("", Text(more, style="dim"))
-    return table
-
-
-def _choose(question: str, options: List[tuple]) -> ApprovalChoice:
-    """Arrow-key menu (prompt_toolkit), or a typed number without a terminal."""
-    try:
-        from joshu.ui.menu import MenuUnavailable, menu
-
-        return menu(question, options, cancel=ApprovalChoice.NO)
-    except (EOFError, KeyboardInterrupt):
-        return ApprovalChoice.NO
-    except (ImportError, MenuUnavailable):
-        pass
-
-    print(question)
-    for number, (_value, label) in enumerate(options, start=1):
-        print(f"  {number}. {label}")
-    while True:
-        try:
-            answer = input("> ").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return ApprovalChoice.NO
-        if answer in ("", "1", "y", "yes"):
-            return options[0][0]
-        if answer.isdigit() and 1 <= int(answer) <= len(options):
-            return options[int(answer) - 1][0]
-        if answer in ("n", "no"):
-            return ApprovalChoice.NO
-        if answer in ("a", "always") and len(options) == 3:
-            return options[1][0]
-
-
-OTHER = "\x00other"  # the "type your own answer" option
-
-
-def _ask_one(question: Any) -> Any:
-    """One question: chosen labels, typed text, or None when skipped (Esc)."""
-    options = [
-        (label, _option_label(label, description)) for label, description in question.options
-    ]
-    options.append((OTHER, _option_label("Other", "type your own answer")))
-    try:
-        from joshu.ui.menu import MenuUnavailable, menu, multi_menu
-
-        try:
-            from joshu.ui.interactive.tui import active_tui
-
-            prompt_text = question.question if active_tui() is not None else ""
-            if question.multi_select:
-                chosen = multi_menu(prompt_text, options, cancel=None)
-            else:
-                picked = menu(prompt_text, options, cancel=None)
-                chosen = None if picked is None else [picked]
-        except MenuUnavailable:
-            chosen = _ask_typed(question, options)
-    except ImportError:
-        chosen = _ask_typed(question, options)
-    if chosen is None:
-        return None
-    if OTHER in chosen:
-        try:
-            typed = input("  Your answer: ").strip()
-        except EOFError:
-            typed = ""
-        rest = [c for c in chosen if c != OTHER]
-        if typed:
-            return typed if not rest else ", ".join(rest + [typed])
-        chosen = rest
-    return chosen or None
-
-
-def _option_label(label: str, description: str) -> Any:
-    """Menu text: the label, then its description dimmed."""
-    if not description:
-        return label
-    try:
-        from prompt_toolkit.formatted_text import FormattedText
-
-        return FormattedText([("", label), ("fg:ansibrightblack", f"  {description}")])
-    except ImportError:
-        return f"{label}  {description}"
-
-
-def _ask_typed(question: Any, options: List[tuple]) -> Optional[List[str]]:
-    """Without a terminal menu: numbered options, answered by number(s)."""
-    for number, (value, label) in enumerate(options, start=1):
-        text = label if isinstance(label, str) else "".join(part[1] for part in label)
-        print(f"  {number}. {text}")
-    hint = "numbers separated by commas" if question.multi_select else "a number"
-    while True:
-        try:
-            raw = input(f"  Choose ({hint}, Enter to skip): ").strip()
-        except EOFError:
-            return None
-        if not raw:
-            return None
-        picks = [p.strip() for p in raw.split(",") if p.strip()]
-        if all(p.isdigit() and 1 <= int(p) <= len(options) for p in picks) and (
-            question.multi_select or len(picks) == 1
-        ):
-            return [options[int(p) - 1][0] for p in picks]
-        print(f"  Please enter {hint} from the list.")
-
-
-def _ask_feedback() -> Optional[str]:
-    """Optional note for the model after declining (Enter to skip)."""
-    try:
-        note = input("  Tell Joshu what to do differently (Enter to skip): ").strip()
-    except (EOFError, KeyboardInterrupt):
-        print()
-        return None
-    return note or None
 
 
 def _json(output: str) -> Optional[Dict[str, Any]]:
@@ -1321,16 +1165,6 @@ def _json(output: str) -> Optional[Dict[str, Any]]:
     except ValueError:
         return None
     return data if isinstance(data, dict) else None
-
-
-def _relative(path: str) -> str:
-    """A path under the working directory, shown relative to it."""
-    from pathlib import Path
-
-    try:
-        return str(Path(path).resolve().relative_to(Path.cwd().resolve()))
-    except (ValueError, OSError):
-        return path
 
 
 def summarize_arguments(tool_name: str, arguments: Dict[str, Any], limit: int = 80) -> str:
@@ -1386,140 +1220,3 @@ def _json_summary(text: str) -> Optional[str]:
     if "total_lines" in data:
         return f"{data['total_lines']} lines"
     return None
-
-
-def create_console_agent(
-    model: Optional[str] = None,
-    mode: Optional[PermissionMode] = None,
-    provider: Optional[str] = None,
-    sandbox: bool = False,
-    interactive: bool = True,
-    console: Optional[Console] = None,
-    quiet: bool = False,
-    agent_options: Optional[Dict[str, Any]] = None,
-    wait_for_mcp: bool = True,
-) -> tuple[Agent, ConsoleAgentUI]:
-    """
-    Build an agent wired to the terminal.
-
-    Args:
-        mode: Permission mode (defaults to the configured one)
-        interactive: Ask the user for approvals; False denies anything that
-            needs approval (for headless runs)
-        agent_options: More Agent arguments (system_prompt, append_system_prompt,
-            max_turns, session_id)
-
-    Raises:
-        LLMError: if no model endpoint is configured
-    """
-    from joshu.core import agent as agent_module
-    from joshu.hooks import configure_hooks_from_settings
-    from joshu.mcp.startup import load_mcp_tools
-
-    config = get_config_manager()
-    ui = ConsoleAgentUI(console, quiet=quiet)
-    ui.can_ask_user = interactive and not quiet
-
-    # Validate provider/model/API key before starting MCP servers so bad config
-    # fails immediately instead of waiting on MCP server startup.
-    extra_options = dict(agent_options or {})
-    if "client" not in extra_options:
-        extra_options["client"] = agent_module.create_chat_client(
-            model=model,
-            provider=provider,
-        )
-
-    # MCP tools are registered before the agent lists its tools (in interactive
-    # mode, wait_for_mcp=False lets background MCP startup finish asynchronously
-    # and attach tools to the registry without blocking or printing over the prompt;
-    # registration is logged at DEBUG so stdout stays clean in `joshu run`).
-    if wait_for_mcp:
-        load_mcp_tools(report=None)
-    else:
-        load_mcp_tools(report=None, wait=False)
-    untrusted = getattr(config, "untrusted_project_config", None)
-    if untrusted is not None and not quiet:
-        ui.console.print(
-            f"[yellow]Ignoring {untrusted}: run `joshu trust` to apply this project's settings."
-            "[/yellow]"
-        )
-    for problem in configure_hooks_from_settings(config.get("hooks") or {}):
-        ui.console.print(f"[yellow]Hook configuration: {problem}[/yellow]")
-    from pathlib import Path
-
-    from joshu.core.sandbox import configure_shell_sandbox
-
-    shell_sandbox, sandbox_auto_allow, sandbox_warning = configure_shell_sandbox(
-        config.get("shell_sandbox"), Path.cwd()
-    )
-    if sandbox_warning:
-        ui.console.print(f"[yellow]{sandbox_warning}[/yellow]")
-    elif shell_sandbox is not None and not quiet:
-        ui.console.print(f"[dim]{shell_sandbox.describe()}[/dim]")
-
-    if mode is None:
-        mode = PermissionMode.from_string(config.get("permission_mode", "default"))
-    from joshu.core.permissions import project_approvals_file
-
-    approver: Any = ui.approve if interactive else None
-    ide_server = _start_ide_integration(config, quiet) if interactive else None
-    if ide_server is not None:
-        from joshu.ide.review import ide_review_approver
-
-        def tell(message: str) -> None:
-            ui._stop_spinner()
-            ui.console.print(f"[dim]{message}[/dim]")
-
-        approver = ide_review_approver(ui.approve, ide_server, notify=tell)
-
-    permissions = PermissionManager(
-        mode,
-        approver=approver,
-        sandbox=sandbox,
-        sandboxed_shell=sandbox_auto_allow,
-        approvals_file=project_approvals_file() if interactive else None,
-    )
-    ui.can_save_approvals = interactive
-    agent = Agent(
-        permissions=permissions,
-        events=ui,
-        model=model,
-        provider=provider,
-        stream=not quiet,
-        persist=config.get("save_sessions", True),
-        **extra_options,
-    )
-    if ide_server is not None:
-        from joshu.ide.review import ide_context_note
-
-        agent.context_providers.append(ide_context_note(ide_server))
-    return agent, ui
-
-
-def _start_ide_integration(config: Any, quiet: bool) -> Any:
-    """
-    The in-process IDE server for the VS Code companion (ide_integration:
-    auto starts it in VS Code's integrated terminal), or None.
-    """
-    import os
-
-    setting = str(config.get("ide_integration", "auto")).strip().lower()
-    if setting in ("false", "off", "no", "0"):
-        return None
-    if setting not in ("true", "on", "yes", "1") and os.environ.get("TERM_PROGRAM") != "vscode":
-        return None
-    try:
-        from joshu.commands.ide import ide_enable
-        from joshu.ide.server import get_ide_server
-
-        ide_enable()
-        import atexit
-
-        atexit.register(get_ide_server().stop_sync)
-        server = get_ide_server()
-        return server if server.is_running else None
-    except Exception as e:
-        import logging
-
-        logging.getLogger(__name__).debug(f"IDE integration not started: {e}")
-        return None

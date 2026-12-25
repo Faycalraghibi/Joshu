@@ -17,6 +17,16 @@ console = Console()
 NARROW_WIDTH = 60
 
 
+def get_console() -> Console:
+    """Return the active display console (honors ResponsiveTUI's console swap)."""
+    return console
+
+
+def err_console() -> Console:
+    """Return a Rich console writing to stderr."""
+    return Console(stderr=True)
+
+
 def mascot(color: Optional[str] = None) -> Text:
     """Joshu's mascot, in the theme's mascot color."""
     theme = current_theme()
