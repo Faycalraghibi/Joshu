@@ -149,7 +149,8 @@ class AgentDelegationMixin:
         cost: CostTracker
         team_name: str
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def run_subagent(self, name: str, task: str) -> str:
         """

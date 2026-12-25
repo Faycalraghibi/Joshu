@@ -47,7 +47,8 @@ class AgentToolsMixin:
         _tools_cache_key: Optional[tuple]
         team: Optional[Any]
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def tool_specs(self) -> List[ToolSpec]:
         """Tools offered to the model (deferred tools only once loaded)."""

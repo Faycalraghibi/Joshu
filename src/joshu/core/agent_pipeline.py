@@ -126,7 +126,8 @@ class AgentPipelineMixin:
         _repeats: int
         _auto_client: Optional[Any]
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def _run_tool_calls(self, calls: List[ToolCall]) -> None:
         self._run_tool_batches(calls)

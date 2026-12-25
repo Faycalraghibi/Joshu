@@ -217,7 +217,8 @@ class AgentConversationMixin:
         _asked_self_check: bool
         _repo_map_text: Optional[str]
 
-        def __getattr__(self, name: str) -> Any: ...
+        def __getattr__(self, name: str) -> Any:
+            raise AttributeError(name)
 
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode; the system prompt is updated to match."""
