@@ -5,7 +5,8 @@ Provides CLI commands for managing IDE integration:
 - joshu ide status - Show IDE connection status
 - joshu ide context - Display current IDE context
 - joshu ide install - Install VS Code extension
-- joshu ide start - Start IDE server
+- joshu ide serve - Run IDE server in foreground
+- joshu ide enable / disable / start - Manage in-process IDE server
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ def ide_context() -> CommandActionReturn:
         client = get_ide_client()
         if not client:
             return MessageActionReturn(
-                message="No IDE server connected. Start with: `joshu ide start`",
+                message="No IDE server connected. Start with: joshu ide serve",
                 message_type="warning",
             )
 

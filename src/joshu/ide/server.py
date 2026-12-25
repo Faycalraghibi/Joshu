@@ -20,6 +20,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from joshu.ide.schemas import CursorPosition, DiffProposal, FileInfo, IdeContext
+
 logger = logging.getLogger(__name__)
 
 # Default server configuration
@@ -37,59 +39,6 @@ class ServerConfig:
     workspace_path: str = ""
 
 
-@dataclass
-class IdeContext:
-    """Current IDE context."""
-
-    workspace_path: str = ""
-    recent_files: List[Dict[str, Any]] = field(default_factory=list)
-    active_file: Optional[str] = None
-    cursor_line: int = 0
-    cursor_column: int = 0
-    selected_text: str = ""
-    updated_at: str = field(default_factory=lambda: datetime.now().isoformat())
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert to dictionary."""
-        return {
-            "workspace_path": self.workspace_path,
-            "recent_files": self.recent_files,
-            "active_file": self.active_file,
-            "cursor_position": {"line": self.cursor_line, "column": self.cursor_column},
-            "selected_text": self.selected_text,
-            "updated_at": self.updated_at,
-        }
-
-
-@dataclass
-class DiffProposal:
-    """A proposed file modification."""
-
-    proposal_id: str
-    file_path: str
-    original_content: str
-    proposed_content: str
-    description: str = ""
-    status: str = "pending"  # pending, accepted, rejected, cancelled
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
-    decided: threading.Event = field(default_factory=threading.Event, repr=False)
-
-    def summary(self) -> Dict[str, Any]:
-        return {
-            "proposal_id": self.proposal_id,
-            "file_path": self.file_path,
-            "description": self.description,
-            "status": self.status,
-        }
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {
-            **self.summary(),
-            "original_content": self.original_content,
-            "proposed_content": self.proposed_content,
-        }
-
-
 class IDEServer:
     """
     Python-based IDE server.
@@ -105,6 +54,7 @@ class IDEServer:
         self.config = config or ServerConfig()
         self.context = IdeContext()
         self.proposals: Dict[str, DiffProposal] = {}
+        self._proposal_events: Dict[str, threading.Event] = {}
         self._lock = threading.Lock()
         self._server = None
         self._port: int = 0
@@ -164,13 +114,19 @@ class IDEServer:
             for old_id in [p.proposal_id for p in self.proposals.values() if p.status != "pending"][
                 :-20
             ]:
-                del self.proposals[old_id]
+                self.proposals.pop(old_id, None)
+                self._proposal_events.pop(old_id, None)
             self.proposals[proposal.proposal_id] = proposal
+            self._proposal_events[proposal.proposal_id] = threading.Event()
         return proposal
 
     def wait(self, proposal: DiffProposal, timeout: Optional[float] = None) -> str:
         """Block until the proposal is accepted or rejected; its status ("pending" on timeout)."""
-        proposal.decided.wait(timeout)
+        with self._lock:
+            if proposal.status != "pending":
+                return proposal.status
+            event = self._proposal_events.setdefault(proposal.proposal_id, threading.Event())
+        event.wait(timeout)
         with self._lock:
             return proposal.status
 
@@ -179,7 +135,9 @@ class IDEServer:
         with self._lock:
             if proposal.status == "pending":
                 proposal.status = "cancelled"
-                proposal.decided.set()
+                event = self._proposal_events.get(proposal.proposal_id)
+                if event is not None:
+                    event.set()
 
     async def start(self) -> int:
         """
@@ -310,22 +268,34 @@ class IDEServer:
         """Update IDE context from incoming data."""
         with self._lock:
             if "workspace_path" in data or "workspacePath" in data:
-                self.context.workspace_path = data.get(
-                    "workspace_path", data.get("workspacePath", "")
+                self.context.workspace_path = (
+                    data.get("workspace_path", data.get("workspacePath", "")) or ""
                 )
             if "recent_files" in data or "recentFiles" in data:
-                recent = data.get("recent_files", data.get("recentFiles", []))
-                self.context.recent_files = list(recent)[:10]  # Limit to 10
+                recent = data.get("recent_files", data.get("recentFiles", [])) or []
+                self.context.recent_files = [
+                    FileInfo.from_dict(f) for f in list(recent)[:10]
+                ]  # Limit to 10
             if "active_file" in data or "activeFile" in data:
                 self.context.active_file = data.get("active_file", data.get("activeFile"))
             if "cursor_position" in data or "cursorPosition" in data:
-                pos = data.get("cursor_position") or data.get("cursorPosition") or {}
-                self.context.cursor_line = pos.get("line", 0)
-                self.context.cursor_column = pos.get("column", 0)
+                pos = data.get("cursor_position")
+                if pos is None and "cursorPosition" in data:
+                    pos = data.get("cursorPosition")
+                if isinstance(pos, CursorPosition):
+                    self.context.cursor_position = pos
+                elif isinstance(pos, dict):
+                    self.context.cursor_position = CursorPosition.from_dict(pos)
+                else:
+                    self.context.cursor_position = None
             if "selected_text" in data or "selectedText" in data:
                 # Limit selected text to 16KB
                 selected = data.get("selected_text", data.get("selectedText", "")) or ""
                 self.context.selected_text = selected[:16384]
+            if "ide_type" in data:
+                self.context.ide_type = str(data.get("ide_type") or "vscode")
+            if "ide_version" in data:
+                self.context.ide_version = str(data.get("ide_version") or "")
 
             self.context.updated_at = datetime.now().isoformat()
             context = self.context
@@ -338,7 +308,9 @@ class IDEServer:
             if proposal is None or proposal.status != "pending":
                 return False
             proposal.status = "accepted"
-            proposal.decided.set()
+            event = self._proposal_events.get(proposal_id)
+            if event is not None:
+                event.set()
         self._emit("diff_accepted", proposal)
         return True
 
@@ -349,7 +321,9 @@ class IDEServer:
             if proposal is None or proposal.status != "pending":
                 return False
             proposal.status = "rejected"
-            proposal.decided.set()
+            event = self._proposal_events.get(proposal_id)
+            if event is not None:
+                event.set()
         self._emit("diff_rejected", proposal)
         return True
 
