@@ -53,7 +53,16 @@ from rich.console import Console, ConsoleDimensions
 
 from joshu.ui import display
 from joshu.ui.display import render_banner_ansi
-from joshu.ui.interactive.keybindings import open_in_editor
+from joshu.ui.interactive.actions import (
+    background_shell_action,
+    clear_screen_action,
+    cycle_mode_action,
+    open_editor_action,
+    open_shell_viewer_action,
+    paste_image_action,
+    show_output_action,
+    trigger_rewind_action,
+)
 from joshu.ui.interactive.prompt import PLACEHOLDER, get_style, status_bar_fragments
 from joshu.ui.theme import SPINNER_FRAMES, current_theme
 
@@ -69,6 +78,25 @@ def _sanitize_ansi(text: str) -> str:
     cleaned = _NON_SGR_CSI_RE.sub("", cleaned)
     cleaned = cleaned.replace("\r\n", "\n").replace("\r", "").replace("\x07", "")
     return cleaned
+
+
+class _NoopStatus:
+    """No-op Rich Status context manager while ResponsiveTUI renders its own live status."""
+
+    def __enter__(self) -> "_NoopStatus":
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        pass
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
 
 
 class _DynamicWidthConsole(Console):
@@ -87,6 +115,9 @@ class _DynamicWidthConsole(Console):
     def size(self, new_size: ConsoleDimensions) -> None:
         self._width = new_size.width
         self._height = new_size.height
+
+    def status(self, status: Any, *args: Any, **kwargs: Any) -> Any:
+        return _NoopStatus()
 
 
 class _HistoryLoadedSentinel:
@@ -195,6 +226,9 @@ class ResponsiveTUI:
         self._busy = False
         self._busy_started = 0.0
         self._worker: Optional[threading.Thread] = None
+        self._loop_timer: Optional[threading.Timer] = None
+        self._in_terminal = False
+        self._theme_name = current_theme().name
         self._last_cols = 80
         self._last_rows = 24
 
@@ -490,6 +524,80 @@ class ResponsiveTUI:
             app.vi_state.reset()
             self.invalidate()
 
+    def sync_theme(self) -> None:
+        """Keep the running Application's style and banner cache aligned with the current theme."""
+        self._theme_name = current_theme().name
+        self._banner_cache_key = None
+        app = self._app
+        if app is None:
+            return
+        new_style = get_style()
+        if new_style is not None:
+            app.style = new_style
+        self.invalidate()
+
+    def consume_type_ahead(self) -> bool:
+        """Load pending `mode.type_ahead` (from /paste, /rewind, etc.) into the input buffer."""
+        text = getattr(self.mode, "type_ahead", "") or ""
+        if not text:
+            return False
+        self.mode.type_ahead = ""
+
+        def _apply() -> None:
+            from prompt_toolkit.document import Document
+
+            existing = self.input_buffer.text
+            combined = f"{text}{existing}" if existing else text
+            self.input_buffer.set_document(
+                Document(combined, cursor_position=len(combined)),
+                bypass_readonly=True,
+            )
+            self.invalidate()
+
+        app = self._app
+        event_loop = getattr(app, "loop", None) if app is not None else None
+        if app is not None and app.is_running and event_loop is not None:
+            try:
+                event_loop.call_soon_threadsafe(_apply)
+                return True
+            except Exception:
+                pass
+        _apply()
+        return True
+
+    def run_in_terminal(self, func: Callable[[], Any]) -> Any:
+        """Suspend the full-screen TUI, run a blocking terminal prompt/callable, then resume."""
+        app = self._app
+        loop = getattr(app, "loop", None) if app is not None else None
+        if app is None or not app.is_running or loop is None:
+            return func()
+
+        from prompt_toolkit.application.current import create_app_session, set_app
+        from prompt_toolkit.application.run_in_terminal import in_terminal
+
+        async def _run() -> Any:
+            with create_app_session(input=app.input, output=app.output), set_app(app):
+                app._redraw()
+                async with in_terminal():
+                    # Cancel any pending auto-flush timer on the suspended outer app so it
+                    # cannot steal keys from the blocking terminal prompt.
+                    for task in list(getattr(app, "_background_tasks", ())):
+                        if getattr(task.get_coro(), "__name__", None) == "auto_flush_input":
+                            task.cancel()
+                    self._in_terminal = True
+                    try:
+
+                        def _invoke() -> Any:
+                            with create_app_session(input=app.input, output=app.output):
+                                return func()
+
+                        return await loop.run_in_executor(None, _invoke)
+                    finally:
+                        self._in_terminal = False
+
+        future = asyncio.run_coroutine_threadsafe(_run(), loop)
+        return future.result()
+
     def run_sub_app(self, make_app: Callable[[], Application]) -> Any:
         """Suspend the full-screen TUI, create and run a nested Application, then resume."""
         app = self._app
@@ -522,7 +630,8 @@ class ResponsiveTUI:
     # --------------------------------------------------------- key bindings
 
     def _build_key_bindings(self) -> KeyBindings:
-        from .keybindings import bind, configured_keys, paste_image_into
+        from . import keybindings as _kb
+        from .keybindings import bind, configured_keys
 
         kb = KeyBindings()
         keys = configured_keys(self.mode)
@@ -557,15 +666,8 @@ class ResponsiveTUI:
                 buf.complete_next()
                 return
             at_newest = buf.working_index >= len(buf._working_lines) - 1
-            if not buf.text and at_newest:
-                try:
-                    from joshu.tools.shell_tool import list_background_processes
-
-                    if list_background_processes():
-                        self._handle_submit("/bashes")
-                        return
-                except Exception:
-                    pass
+            if not buf.text and at_newest and open_shell_viewer_action(self._handle_submit):
+                return
             buf.auto_down(count=event.arg)
 
         @bind(kb, keys, "newline")
@@ -574,8 +676,12 @@ class ResponsiveTUI:
 
         @bind(kb, keys, "paste_image")
         def _(event):
-            self.mode.notice = paste_image_into(self.input_buffer)
-            self.invalidate()
+            paste_image_action(
+                self.mode,
+                self.input_buffer,
+                self.invalidate,
+                paste_fn=_kb.paste_image_into,
+            )
 
         @kb.add("tab")
         def _(event):
@@ -587,9 +693,7 @@ class ResponsiveTUI:
 
         @bind(kb, keys, "cycle_mode")
         def _(event):
-            self.mode.cycle_mode()
-            self.mode.notice = ""
-            self.invalidate()
+            cycle_mode_action(self.mode, self.invalidate)
 
         @kb.add("pageup")
         def _(event):
@@ -646,12 +750,7 @@ class ResponsiveTUI:
             now = time.monotonic()
             if now - getattr(self.mode, "_last_esc", 0.0) < 0.8:
                 self.mode._last_esc = 0.0
-                agent = getattr(self.mode, "agent", None)
-                if agent is not None and agent.requests():
-                    self._handle_submit("/rewind")
-                else:
-                    self.mode.notice = "Nothing to rewind"
-                    self.invalidate()
+                trigger_rewind_action(self.mode, self._handle_submit, self.invalidate)
                 return
             self.mode._last_esc = now
 
@@ -667,32 +766,129 @@ class ResponsiveTUI:
 
         @bind(kb, keys, "show_output")
         def _(event):
-            ui = getattr(self.mode, "agent_ui", None)
-            if ui is None:
-                self.mode.notice = "No tool output yet"
-                self.invalidate()
-                return
-            if self._busy:
-                ui.toggle_verbose()
-            else:
-                ui.show_expanded()
+            show_output_action(self.mode, self.invalidate, busy=self._busy)
 
         @bind(kb, keys, "background")
         def _(event):
-            if self._busy:
-                self.mode._move_to_background()
+            background_shell_action(self.mode, busy=self._busy)
 
         @bind(kb, keys, "editor")
         def _(event):
-            run_in_terminal(lambda: open_in_editor(self.input_buffer))
+            open_editor_action(
+                self.input_buffer,
+                in_terminal_runner=run_in_terminal,
+                editor_fn=_kb.open_in_editor,
+            )
 
         @bind(kb, keys, "clear_screen")
         def _(event):
-            self.clear_transcript()
+            clear_screen_action(self.clear_transcript)
 
         return kb
 
     # ----------------------------------------------------------- execution
+
+    def _cancel_loop_timer(self) -> None:
+        if self._loop_timer is not None:
+            self._loop_timer.cancel()
+            self._loop_timer = None
+        cancel_mode = getattr(self.mode, "_cancel_loop_timer", None)
+        if callable(cancel_mode):
+            cancel_mode()
+
+    def _schedule_loop_check(self, delay: float) -> None:
+        if self._loop_timer is not None:
+            self._loop_timer.cancel()
+            self._loop_timer = None
+
+        def due() -> None:
+            app = self._app
+            event_loop = getattr(app, "loop", None) if app is not None else None
+            if app is not None and app.is_running and event_loop is not None:
+                try:
+                    event_loop.call_soon_threadsafe(self._on_loop_due)
+                    return
+                except Exception:
+                    return
+            if app is None:
+                self._on_loop_due()
+
+        timer = threading.Timer(max(0.0, delay), due)
+        timer.daemon = True
+        self._loop_timer = timer
+        timer.start()
+
+    def sync_loop_timer(self) -> None:
+        """Arm or cancel the `/loop` timer for the running ResponsiveTUI."""
+        if self._loop_timer is not None:
+            self._loop_timer.cancel()
+            self._loop_timer = None
+        loop = getattr(self.mode, "loop", None)
+        if loop is None:
+            return
+        self._schedule_loop_check(loop.next_at - time.time())
+
+    def _on_loop_due(self) -> None:
+        loop = getattr(self.mode, "loop", None)
+        if loop is None:
+            return
+        if self._busy:
+            return
+        if self._sub_app is not None or self._in_terminal:
+            self._schedule_loop_check(0.25)
+            return
+        if not loop.due():
+            self.sync_loop_timer()
+            return
+        self._start_worker(self.mode._run_loop, ran_loop=True)
+
+    def _on_app_start(self) -> None:
+        self.consume_type_ahead()
+        self.sync_loop_timer()
+
+    def _start_worker(self, run_first: Callable[[], bool], *, ran_loop: bool = False) -> None:
+        self._cancel_loop_timer()
+        self._busy = True
+        self._busy_started = time.monotonic()
+        self.invalidate()
+
+        def worker() -> None:
+            should_continue = True
+            loop_ran = ran_loop
+            try:
+                should_continue = run_first()
+                while should_continue:
+                    if self.mode.queued:
+                        queued = self.mode.queued.pop(0)
+                        self.append_user_message(queued)
+                        should_continue = self.mode._handle_user_input(queued)
+                    elif (
+                        not loop_ran
+                        and getattr(self.mode, "loop", None) is not None
+                        and self.mode.loop.due()
+                    ):
+                        loop_ran = True
+                        should_continue = self.mode._run_loop()
+                    else:
+                        break
+            except KeyboardInterrupt:
+                self.append_ansi("\nInterrupted.\n")
+            except Exception as e:
+                self.append_ansi(f"\nError: {e}\n")
+            finally:
+                self._busy = False
+                self.consume_type_ahead()
+                self.sync_editing_mode()
+                if self._theme_name != current_theme().name:
+                    self.sync_theme()
+                if should_continue:
+                    self.sync_loop_timer()
+                self.invalidate()
+                if not should_continue and self._app is not None and self._app.is_running:
+                    self._app.exit()
+
+        self._worker = threading.Thread(target=worker, name="joshu-tui-worker", daemon=True)
+        self._worker.start()
 
     def _handle_submit(self, text: str) -> None:
         if not text or not text.strip():
@@ -702,31 +898,7 @@ class ResponsiveTUI:
             self.invalidate()
             return
         self.append_user_message(text)
-        self._busy = True
-        self._busy_started = time.monotonic()
-        self.invalidate()
-
-        def worker() -> None:
-            should_continue = True
-            try:
-                should_continue = self.mode._handle_user_input(text)
-                while should_continue and self.mode.queued:
-                    queued = self.mode.queued.pop(0)
-                    self.append_user_message(queued)
-                    should_continue = self.mode._handle_user_input(queued)
-            except KeyboardInterrupt:
-                self.append_ansi("\nInterrupted.\n")
-            except Exception as e:
-                self.append_ansi(f"\nError: {e}\n")
-            finally:
-                self._busy = False
-                self.sync_editing_mode()
-                self.invalidate()
-                if not should_continue and self._app is not None and self._app.is_running:
-                    self._app.exit()
-
-        self._worker = threading.Thread(target=worker, name="joshu-tui-worker", daemon=True)
-        self._worker.start()
+        self._start_worker(lambda: self.mode._handle_user_input(text))
 
     def invalidate(self) -> None:
         app = self._app
@@ -757,6 +929,7 @@ class ResponsiveTUI:
         def show_message(message: str) -> None:
             self.append_ansi(str(message) + "\n")
 
+        self._theme_name = current_theme().name
         self._app = Application(
             layout=self.layout,
             key_bindings=self.key_bindings,
@@ -778,8 +951,9 @@ class ResponsiveTUI:
             agent_ui.set_external_live(self.invalidate)
         self.mode._start_background_work()
         try:
-            self._app.run()
+            self._app.run(pre_run=self._on_app_start)
         finally:
+            self._cancel_loop_timer()
             _active_tui = None
             cur_ui = getattr(self.mode, "agent_ui", None)
             if cur_ui is not None and hasattr(cur_ui, "set_external_live"):

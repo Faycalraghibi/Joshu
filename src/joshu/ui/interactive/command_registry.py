@@ -196,3 +196,10 @@ def find_command(name: str) -> Optional[SlashCommand]:
 
 def all_names() -> List[str]:
     return sorted(_BY_NAME)
+
+
+def get_console():
+    """Return the active Rich console, reading display.console dynamically for ResponsiveTUI."""
+    from joshu.ui import display
+
+    return display.console

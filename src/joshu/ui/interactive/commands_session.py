@@ -10,18 +10,13 @@ from typing import Any, Dict, List, Optional
 from rich.table import Table
 from rich.text import Text
 
+from joshu.ui.interactive.command_registry import get_console as _console
 from joshu.ui.theme import current_theme, style
 
 
 def _looks_like_id(text: str) -> bool:
     """A session id or a prefix of one: one word of at least 4 hex digits."""
     return len(text) >= 4 and all(c in "0123456789abcdef" for c in text.lower())
-
-
-def _console():
-    from joshu.ui import display
-
-    return display.console
 
 
 class SessionCommands:
