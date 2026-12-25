@@ -74,11 +74,18 @@ class HookResponse:
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary."""
-        return {
+        data: Dict[str, Any] = {
             "action": self.action,
             "modified_data": self.modified_data,
             "message": self.message,
         }
+        if self.additional_context is not None:
+            data["additional_context"] = self.additional_context
+        if self.permission is not None:
+            data["permission"] = self.permission
+        if self.updated_input is not None:
+            data["updated_input"] = self.updated_input
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "HookResponse":
