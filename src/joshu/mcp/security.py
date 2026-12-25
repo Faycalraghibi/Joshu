@@ -16,11 +16,43 @@ from joshu.mcp.schemas import MCPToolDefinition
 
 logger = logging.getLogger(__name__)
 
-RESERVED_TOOL_NAMES: Set[str] = {
+_FALLBACK_RESERVED_TOOL_NAMES: Set[str] = {
+    "read_file",
+    "write_file",
+    "replace",
+    "multi_edit",
+    "delete_file",
+    "apply_patch",
+    "run_shell_command",
+    "list_directory",
+    "glob",
+    "search_file_content",
     "web_search",
     "web_fetch",
-    # Add other built-in tools here
 }
+
+RESERVED_TOOL_NAMES: Set[str] = set(_FALLBACK_RESERVED_TOOL_NAMES)
+
+
+def get_reserved_tool_names() -> Set[str]:
+    """
+    Return the set of reserved built-in tool names that MCP tools cannot shadow.
+
+    Combines the core fallback set (``RESERVED_TOOL_NAMES``) with any
+    non-external (built-in) tools currently registered in ``ToolRegistry``.
+    """
+    reserved: Set[str] = set(RESERVED_TOOL_NAMES)
+    try:
+        from joshu.core.tool_registry import ToolRegistry
+
+        registry = ToolRegistry()
+        for tool_spec in registry.get_available_tools(enabled_only=False):
+            if not getattr(tool_spec, "external", False):
+                reserved.add(tool_spec.name)
+    except Exception as e:
+        logger.debug(f"Could not read built-in tools from ToolRegistry: {e}")
+    return reserved
+
 
 MAX_TOOL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
@@ -197,14 +229,15 @@ def resolve_conflict(
         MCPSecurityError: If conflict cannot be resolved or tool is reserved.
     """
     original_name = new_tool.name
+    reserved_names = get_reserved_tool_names()
 
-    if original_name in RESERVED_TOOL_NAMES:
+    if original_name in reserved_names:
         if strategy == "replace":
             raise MCPSecurityError(f"Cannot replace reserved tool: {original_name}", original_name)
         # Must namespace reserved names
         strategy = "namespace"
 
-    if original_name not in existing_names:
+    if original_name not in existing_names and original_name not in reserved_names:
         return original_name
 
     if strategy == "skip":
@@ -222,7 +255,7 @@ def resolve_conflict(
         # Still conflicts? Add counter
         counter = 1
         candidate = namespaced
-        while candidate in existing_names:
+        while candidate in existing_names or candidate in reserved_names:
             candidate = f"{namespaced}_{counter}"
             counter += 1
             if counter > 100:

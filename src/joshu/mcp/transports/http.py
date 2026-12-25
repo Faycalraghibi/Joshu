@@ -25,7 +25,7 @@ import itertools
 import json
 import logging
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urljoin
 
 import httpx
@@ -35,17 +35,9 @@ from joshu.core.env_expand import expand_variables as expand_variables
 from joshu.mcp.exceptions import (
     MCPConnectionError,
     MCPTimeoutError,
-    MCPToolExecutionError,
     MCPTransportError,
 )
-from joshu.mcp.schemas import (
-    MCPContentBlock,
-    MCPPromptDefinition,
-    MCPResourceDefinition,
-    MCPServerConfig,
-    MCPToolDefinition,
-    MCPToolResult,
-)
+from joshu.mcp.schemas import MCPServerConfig
 from joshu.mcp.transports.base import MCPTransport
 
 logger = logging.getLogger(__name__)
@@ -197,92 +189,6 @@ class HTTPTransport(MCPTransport):
         self._session_id = None
         self._protocol_version = None
         logger.info(f"Disconnected from MCP server: {self.server_name}")
-
-    async def list_tools(self) -> List[MCPToolDefinition]:
-        """Get list of available tools."""
-        result = await self._send_request("tools/list", {})
-        tools = []
-
-        for tool_data in result.get("tools", []):
-            tool = MCPToolDefinition.from_mcp_response(tool_data, self.server_name)
-            tools.append(tool)
-
-        logger.debug(f"Server {self.server_name} has {len(tools)} tools")
-        return tools
-
-    async def call_tool(
-        self,
-        name: str,
-        arguments: Dict[str, Any],
-    ) -> MCPToolResult:
-        """Execute a tool on the server."""
-        try:
-            result = await self._send_request(
-                "tools/call",
-                {
-                    "name": name,
-                    "arguments": arguments,
-                },
-            )
-
-            # Parse content blocks
-            content_blocks = []
-            for block in result.get("content", []):
-                content_blocks.append(MCPContentBlock.from_mcp_response(block))
-
-            # Extract text content
-            text_content = "\n".join(block.get_text_content() for block in content_blocks)
-
-            is_error = result.get("isError", False)
-
-            return MCPToolResult(
-                success=not is_error,
-                content=text_content if text_content else result.get("content"),
-                error=text_content if is_error else None,
-                tool_name=name,
-                server_name=self.server_name,
-                is_error=is_error,
-            )
-
-        except Exception as e:
-            logger.error(f"Tool execution failed: {name} on {self.server_name}: {e}")
-            raise MCPToolExecutionError(name, str(e), self.server_name)
-
-    async def list_resources(self) -> List[MCPResourceDefinition]:
-        """Get list of available resources."""
-        result = await self._send_request("resources/list", {})
-        resources = []
-
-        for resource_data in result.get("resources", []):
-            resource = MCPResourceDefinition.from_mcp_response(resource_data, self.server_name)
-            resources.append(resource)
-
-        return resources
-
-    async def read_resource(self, uri: str) -> Any:
-        """Read a resource from the server."""
-        result = await self._send_request("resources/read", {"uri": uri})
-
-        contents = result.get("contents", [])
-        if contents:
-            first = contents[0]
-            if first.get("text"):
-                return first["text"]
-            elif first.get("blob"):
-                return first["blob"]
-
-        return None
-
-    async def list_prompts(self) -> List[MCPPromptDefinition]:
-        """Get list of available prompts."""
-        result = await self._send_request("prompts/list", {})
-        prompts = []
-
-        for prompt_data in result.get("prompts", []):
-            prompt = MCPPromptDefinition.from_mcp_response(prompt_data, self.server_name)
-            prompts.append(prompt)
-
-        return prompts
 
     async def _send_request(
         self,

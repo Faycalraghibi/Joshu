@@ -10,7 +10,9 @@ import logging
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 
+from joshu.mcp.exceptions import MCPToolExecutionError
 from joshu.mcp.schemas import (
+    MCPContentBlock,
     MCPPromptDefinition,
     MCPResourceDefinition,
     MCPServerConfig,
@@ -73,6 +75,27 @@ class MCPTransport(ABC):
         pass
 
     @abstractmethod
+    async def _send_request(
+        self,
+        method: str,
+        params: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Send a JSON-RPC request to the MCP server and return the result payload.
+
+        Args:
+            method: JSON-RPC method name.
+            params: Request parameters.
+
+        Returns:
+            Response result dictionary.
+
+        Raises:
+            MCPTransportError: If request fails.
+            MCPTimeoutError: If request times out.
+        """
+        pass
+
     async def list_tools(self) -> List[MCPToolDefinition]:
         """
         Get list of available tools from the server.
@@ -83,9 +106,14 @@ class MCPTransport(ABC):
         Raises:
             MCPTransportError: If request fails.
         """
-        pass
+        result = await self._send_request("tools/list", {})
+        tools = [
+            MCPToolDefinition.from_mcp_response(tool_data, self.server_name)
+            for tool_data in (result or {}).get("tools", [])
+        ]
+        logger.debug(f"Server {self.server_name} has {len(tools)} tools")
+        return tools
 
-    @abstractmethod
     async def call_tool(
         self,
         name: str,
@@ -104,9 +132,33 @@ class MCPTransport(ABC):
         Raises:
             MCPToolExecutionError: If tool execution fails.
         """
-        pass
+        try:
+            result = await self._send_request(
+                "tools/call",
+                {
+                    "name": name,
+                    "arguments": arguments,
+                },
+            )
+            payload = result or {}
+            content_blocks = [
+                MCPContentBlock.from_mcp_response(block) for block in payload.get("content", [])
+            ]
+            text_content = "\n".join(block.get_text_content() for block in content_blocks)
+            is_error = payload.get("isError", False)
 
-    @abstractmethod
+            return MCPToolResult(
+                success=not is_error,
+                content=text_content if text_content else payload.get("content"),
+                error=text_content if is_error else None,
+                tool_name=name,
+                server_name=self.server_name,
+                is_error=is_error,
+            )
+        except Exception as e:
+            logger.error(f"Tool execution failed: {name} on {self.server_name}: {e}")
+            raise MCPToolExecutionError(name, str(e), self.server_name)
+
     async def list_resources(self) -> List[MCPResourceDefinition]:
         """
         Get list of available resources from the server.
@@ -117,9 +169,12 @@ class MCPTransport(ABC):
         Raises:
             MCPTransportError: If request fails.
         """
-        pass
+        result = await self._send_request("resources/list", {})
+        return [
+            MCPResourceDefinition.from_mcp_response(resource_data, self.server_name)
+            for resource_data in (result or {}).get("resources", [])
+        ]
 
-    @abstractmethod
     async def read_resource(self, uri: str) -> Any:
         """
         Read a resource from the server.
@@ -133,7 +188,15 @@ class MCPTransport(ABC):
         Raises:
             MCPTransportError: If request fails.
         """
-        pass
+        result = await self._send_request("resources/read", {"uri": uri})
+        contents = (result or {}).get("contents", [])
+        if contents:
+            first = contents[0]
+            if first.get("text"):
+                return first["text"]
+            elif first.get("blob"):
+                return first["blob"]
+        return None
 
     async def list_prompts(self) -> List[MCPPromptDefinition]:
         """
@@ -145,9 +208,11 @@ class MCPTransport(ABC):
         Raises:
             MCPTransportError: If request fails.
         """
-        # Default implementation returns empty list
-        # Subclasses can override if they support prompts
-        return []
+        result = await self._send_request("prompts/list", {})
+        return [
+            MCPPromptDefinition.from_mcp_response(prompt_data, self.server_name)
+            for prompt_data in (result or {}).get("prompts", [])
+        ]
 
     async def get_prompt(
         self,
@@ -164,10 +229,9 @@ class MCPTransport(ABC):
         Returns:
             Prompt content or None if not found.
         """
-        send = getattr(self, "_send_request", None)
-        if send is None:
-            return None
-        result = await send("prompts/get", {"name": name, "arguments": arguments or {}})
+        result = await self._send_request(
+            "prompts/get", {"name": name, "arguments": arguments or {}}
+        )
         parts = []
         for message in (result or {}).get("messages", []):
             content = message.get("content") or {}

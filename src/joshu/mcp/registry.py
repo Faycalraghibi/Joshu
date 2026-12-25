@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from joshu.mcp.exceptions import MCPConfigurationError, MCPConnectionError
 from joshu.mcp.schemas import MCPServerConfig, TransportType
@@ -138,8 +138,9 @@ class MCPServerRegistry:
             return False
 
         # Disconnect if connected
-        if name in self._transports:
-            _keep(asyncio.create_task(self._disconnect_server(name)))
+        transport = self._transports.pop(name, None)
+        if transport is not None:
+            self._schedule_disconnect([(name, transport)])
 
         del self._servers[name]
         logger.info(f"Removed MCP server: {name}")
@@ -233,16 +234,53 @@ class MCPServerRegistry:
         """
         return await self._disconnect_server(name)
 
+    async def _disconnect_transport(self, name: str, transport: MCPTransport) -> bool:
+        """Disconnect a single transport instance."""
+        try:
+            await transport.disconnect()
+            logger.info(f"Disconnected from MCP server: {name}")
+            return True
+        except Exception as e:
+            logger.error(f"Error disconnecting from {name}: {e}")
+            return False
+
+    async def _disconnect_transports(self, transports: List[Tuple[str, MCPTransport]]) -> None:
+        """Disconnect multiple transport instances concurrently."""
+        await asyncio.gather(
+            *(self._disconnect_transport(name, transport) for name, transport in transports),
+            return_exceptions=True,
+        )
+
+    def _schedule_disconnect(self, transports: List[Tuple[str, MCPTransport]]) -> None:
+        """Schedule async disconnect if an event loop is running; otherwise skip safely."""
+        if not transports:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            from joshu.mcp import loop as mcp_loop
+
+            bg_loop = mcp_loop._loop
+            if bg_loop is not None and not bg_loop.is_closed() and bg_loop.is_running():
+                coro = self._disconnect_transports(transports)
+                try:
+                    asyncio.run_coroutine_threadsafe(coro, bg_loop)
+                    return
+                except RuntimeError:
+                    coro.close()
+            names = ", ".join(name for name, _ in transports)
+            logger.debug(
+                f"No running event loop to disconnect MCP server(s): {names}; "
+                "removed transport reference(s)"
+            )
+            return
+        _keep(loop.create_task(self._disconnect_transports(transports)))
+
     async def _disconnect_server(self, name: str) -> bool:
         """Internal disconnect implementation."""
         transport = self._transports.pop(name, None)
         if transport:
-            try:
-                await transport.disconnect()
-                logger.info(f"Disconnected from MCP server: {name}")
-                return True
-            except Exception as e:
-                logger.error(f"Error disconnecting from {name}: {e}")
+            return await self._disconnect_transport(name, transport)
         return False
 
     async def connect_all(self) -> Dict[str, bool]:
@@ -266,10 +304,9 @@ class MCPServerRegistry:
 
     async def disconnect_all(self) -> None:
         """Disconnect from all servers (at the same time: each may wait for its process)."""
-        await asyncio.gather(
-            *(self._disconnect_server(name) for name in list(self._transports.keys())),
-            return_exceptions=True,
-        )
+        transports = [(name, self._transports.pop(name)) for name in list(self._transports.keys())]
+        if transports:
+            await self._disconnect_transports(transports)
 
     def get_transport(self, name: str) -> Optional[MCPTransport]:
         """
@@ -339,9 +376,10 @@ class MCPServerRegistry:
 
     def clear(self) -> None:
         """Clear all servers (for testing)."""
-        _keep(asyncio.create_task(self.disconnect_all()))
+        transports = list(self._transports.items())
         self._servers.clear()
         self._transports.clear()
+        self._schedule_disconnect(transports)
         logger.info("Cleared MCP server registry")
 
 
