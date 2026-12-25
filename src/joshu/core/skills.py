@@ -29,16 +29,18 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Dict, List, Optional
 
 import yaml
+
+from joshu.core.frontmatter import parse_frontmatter
+from joshu.core.fs_atomic import is_within_dir
 
 logger = logging.getLogger(__name__)
 
 SKILL_FILE = "SKILL.md"
 PROJECT_DIRS = (Path(".joshu") / "skills", Path(".agents") / "skills")
 MAX_FILE_CHARS = 60_000
-_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
 _NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 
 
@@ -58,8 +60,8 @@ class Skill:
     def instructions(self) -> str:
         """The body of SKILL.md (without frontmatter)."""
         text = (self.path / SKILL_FILE).read_text(encoding="utf-8")
-        match = _FRONTMATTER.match(text)
-        return (match.group(2) if match else text).strip()
+        _, body = parse_frontmatter(text)
+        return body.strip()
 
     def files(self) -> List[str]:
         """Supporting files, relative to the skill directory."""
@@ -73,7 +75,7 @@ class Skill:
         """A supporting file's text; refuses paths outside the skill directory."""
         root = self.path.resolve()
         target = (root / relative).resolve()
-        if root != target and root not in target.parents:
+        if not is_within_dir(target, root):
             raise SkillError(f"'{relative}' is outside the skill directory")
         if not target.is_file():
             raise SkillError(f"No file '{relative}' in skill '{self.name}'")
@@ -126,14 +128,11 @@ def load_skill(path: Path, scope: str = "project") -> Optional[Skill]:
     except OSError as e:
         logger.warning(f"Could not read skill {path}: {e}")
         return None
-    meta: Dict[str, Any] = {}
-    match = _FRONTMATTER.match(text)
-    if match:
-        try:
-            meta = yaml.safe_load(match.group(1)) or {}
-        except yaml.YAMLError as e:
-            logger.warning(f"Invalid frontmatter in {path / SKILL_FILE}: {e}")
-            return None
+    try:
+        meta, _ = parse_frontmatter(text, strict=True)
+    except yaml.YAMLError as e:
+        logger.warning(f"Invalid frontmatter in {path / SKILL_FILE}: {e}")
+        return None
     name = str(meta.get("name") or path.name).strip()
     description = " ".join(str(meta.get("description") or "").split())
     if not _NAME.match(name):

@@ -17,132 +17,165 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-# Default configuration
-DEFAULT_CONFIG = {
-    "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
-    "max_tokens": 8192,
-    "temperature": 0.1,
-    "sandbox_enabled": True,
+
+@dataclass
+class JoshuConfig:
+    """Joshu Configuration Data Class (single source of truth for defaults)."""
+
+    model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    max_tokens: int = 8192
+    temperature: float = 0.1
+    sandbox_enabled: bool = True
     # interactive mode settings
-    "interactive": True,
-    "vim_mode": False,
-    "theme": "dark",
-    "output_style": "default",
-    "statusline": "",
+    interactive: bool = True
+    vim_mode: bool = False
+    theme: str = "dark"
+    output_style: str = "default"
+    statusline: str = ""
     # Desktop notification (or the bell) when a long request finishes or waits
-    "notifications": "auto",
-    "notify_after_seconds": 20,
+    notifications: str = "auto"
+    notify_after_seconds: int = 20
     # Look for a newer release once a day (GitHub), shown at interactive start
-    "update_check": True,
-    "history_limit": 1000,
+    update_check: bool = True
+    history_limit: int = 1000
     # Semantic memory settings
-    "semantic_memory_similarity_threshold": 0.3,
-    "semantic_memory_max_results": 5,
-    "semantic_memory_min_content_length": 10,
+    semantic_memory_similarity_threshold: float = 0.3
+    semantic_memory_max_results: int = 5
+    semantic_memory_min_content_length: int = 10
     # Attention mechanism settings
-    "attention_enabled": True,
-    "attention_similarity_weight": 0.8,
-    "attention_recency_weight": 0.2,
-    "max_context_turns": 10,
+    attention_enabled: bool = True
+    attention_similarity_weight: float = 0.8
+    attention_recency_weight: float = 0.2
+    max_context_turns: int = 10
     # Web search settings
-    "web_search_enabled": True,
-    "web_search_max_results": 5,
-    "web_search_timeout": 10,
+    web_search_enabled: bool = True
+    web_search_max_results: int = 5
+    web_search_timeout: int = 10
     # auto, duckduckgo, brave, tavily, exa or searxng
-    "web_search_provider": "auto",
-    "searxng_url": "",
+    web_search_provider: str = "auto"
+    searxng_url: str = ""
     # MCP Server settings
-    "mcp_enabled": True,
-    "defer_mcp_tools": "auto",
-    "protected_paths": [],
-    "allow_paths": [],
-    "mask_secrets": True,
-    "parallel_tools": True,
-    "lsp": {},
-    "mcp_discovery_on_startup": True,
-    "mcp_servers": {},
+    mcp_enabled: bool = True
+    defer_mcp_tools: str = "auto"
+    protected_paths: List[str] = field(default_factory=list)
+    allow_paths: List[str] = field(default_factory=list)
+    mask_secrets: bool = True
+    parallel_tools: bool = True
+    lsp: Any = field(default_factory=dict)
+    mcp_discovery_on_startup: bool = True
+    mcp_servers: Dict[str, Any] = field(default_factory=dict)
     # Model provider settings (see joshu.core.providers)
-    "provider": "nvidia",
-    "providers": {},
-    "fallback_providers": [],
-    "auto_memory": True,
-    "request_timeout": 120,
-    "request_retries": 3,
+    provider: str = "nvidia"
+    providers: Dict[str, Any] = field(default_factory=dict)
+    fallback_providers: List[str] = field(default_factory=list)
+    auto_memory: bool = True
+    request_timeout: float = 120.0
+    request_retries: int = 3
     # Agent loop settings
-    "agent_max_turns": 50,
+    agent_max_turns: int = 50
     # A map of the project's files and definitions in the system prompt:
     # auto (when the project is small enough), always, never
-    "repo_map": "auto",
+    repo_map: str = "auto"
     # Spending limits (0 = none): the session's cost in USD (models without a
     # known price count as free), and the tokens one request may use
-    "max_budget_usd": 0.0,
-    "max_request_tokens": 0,
+    max_budget_usd: float = 0.0
+    max_request_tokens: int = 0
     # Ask the agent once to check its work before it finishes a request
     # that edited files or ran commands
-    "self_review": True,
+    self_review: bool = True
     # The project's tests, run before finishing a request that edited code
     # without running them: "" finds the command, "off" turns it off
-    "verify_command": "",
+    verify_command: str = ""
     # Model that reviews actions in the auto permission mode ("" = the main one)
-    "auto_mode_model": "",
+    auto_mode_model: str = ""
     # Levels of sub-agents below the main agent: 1 = sub-agents can't start
     # their own, 2 = they can start read-only ones (which can't), ...
-    "subagent_depth": 2,
+    subagent_depth: int = 2
     # Seconds a background job waits for `joshu jobs approve|deny` (then denied)
-    "job_approval_timeout": 1800,
+    job_approval_timeout: int = 1800
     # Model for prompt hooks ("" = the configured model)
-    "hook_model": "",
-    "verify_timeout": 300,
+    hook_model: str = ""
+    verify_timeout: int = 300
     # Reasoning models' thinking: auto (skip it right after successful reads and
     # searches, where it mostly costs time), on (the model's default), or off
-    "thinking": "auto",
+    thinking: str = "auto"
     # Reasoning effort sent to the model: "" (the provider's default), low,
     # medium, high, xhigh or max (/effort, --effort)
-    "effort": "",
+    effort: str = ""
     # Send a broken final reply (a tool call written as text, a few words right
     # after a failed tool call) back to the model, up to twice per request
-    "retry_broken_replies": True,
-    "permission_mode": "default",
+    retry_broken_replies: bool = True
+    permission_mode: str = "default"
     # False forbids bypass mode (Shift+Tab, --permission-mode bypass, -y); meant
     # for managed settings
-    "allow_bypass": True,
+    allow_bypass: bool = True
     # False forbids auto mode (a model reviews actions); meant for managed settings
-    "allow_auto_mode": True,
+    allow_auto_mode: bool = True
     # Read the project's .claude/ folder too: agents, skills, commands, and
     # hooks from .claude/settings.json (those only in a trusted project)
-    "claude_project_files": True,
+    claude_project_files: bool = True
     # True in managed settings: only the administrator's permission rules
     # apply (other layers' rules and saved approvals are ignored)
-    "managed_rules_only": False,
+    managed_rules_only: bool = False
     # MCP servers that may be added: names, "command:<glob>" (the command
     # line) or "url:<glob>"; None: any. The deny list wins over it.
-    "mcp_allowed_servers": None,
-    "mcp_denied_servers": None,
+    mcp_allowed_servers: Optional[List[str]] = None
+    mcp_denied_servers: Optional[List[str]] = None
     # A2A clients may ask for bypass mode only when the server allows it
-    "a2a_allow_bypass": False,
+    a2a_allow_bypass: bool = False
     # web_fetch refuses localhost and private addresses unless this is true
-    "web_fetch_allow_private": False,
-    "read_images": True,
-    "shadow_checkpoints": True,
-    "telemetry_otlp_endpoint": "",
+    web_fetch_allow_private: bool = False
+    read_images: bool = True
+    shadow_checkpoints: bool = True
+    telemetry_otlp_endpoint: str = ""
     # apply_patch up front: auto (GPT / Codex models), patch (always), replace (on demand)
-    "edit_format": "auto",
+    edit_format: str = "auto"
     # IDE server for the VS Code companion: auto (in VS Code's terminal), true, false
-    "ide_integration": "auto",
-    "context_window": 128000,
-    "compact_threshold": 0.8,
-    "tool_output_limit": 16000,
-    "clear_tool_results_at": 60000,
-    "save_sessions": True,
-    "hooks": {},
-    "model_pricing": {},
-    "trusted_projects": [],
-    "models": {},
-    "permissions": {"allow": [], "ask": [], "deny": []},
-    "diagnostics_enabled": True,
-    "diagnostics": {},
-    "shell_sandbox": {"mode": "off"},
-}
+    ide_integration: Any = "auto"
+    context_window: int = 128000
+    compact_threshold: float = 0.8
+    tool_output_limit: int = 16000
+    clear_tool_results_at: int = 60000
+    save_sessions: bool = True
+    hooks: Dict[str, Any] = field(default_factory=dict)
+    model_pricing: Dict[str, Any] = field(default_factory=dict)
+    trusted_projects: List[str] = field(default_factory=list)
+    models: Dict[str, Any] = field(default_factory=dict)
+    permissions: Dict[str, Any] = field(
+        default_factory=lambda: {"allow": [], "ask": [], "deny": []}
+    )
+    diagnostics_enabled: bool = True
+    diagnostics: Dict[str, Any] = field(default_factory=dict)
+    shell_sandbox: Dict[str, Any] = field(default_factory=lambda: {"mode": "off"})
+
+    @classmethod
+    def from_dict(cls, config_dict: Dict[str, Any]) -> "JoshuConfig":
+        """Create JoshuConfig from dictionary, using defaults for missing values."""
+        data = dict(config_dict)
+        # Use defaults for missing keys
+        for key, default_value in DEFAULT_CONFIG.items():
+            if key not in data:
+                data[key] = copy.deepcopy(default_value)
+                continue
+
+            is_valid, coerced = _coerce_config_value(key, data[key])
+            if is_valid:
+                data[key] = coerced
+            else:
+                logger.warning(
+                    f"Invalid value for '{key}': {data[key]!r}; using default {default_value!r}"
+                )
+                data[key] = copy.deepcopy(default_value)
+
+        return cls(**{key: data[key] for key in DEFAULT_CONFIG})
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert JoshuConfig to dictionary."""
+        return asdict(self)
+
+
+# Default configuration derived directly from JoshuConfig
+DEFAULT_CONFIG: Dict[str, Any] = JoshuConfig().to_dict()
 
 
 TRI_STATE_KEYS = {"defer_mcp_tools", "repo_map"}
@@ -164,6 +197,16 @@ def _coerce_config_value(key: str, value: Any) -> Tuple[bool, Any]:
         text = str(value or "").strip().lower()
         text = "" if text in ("auto", "default", "none") else text
         return text in ("", "low", "medium", "high", "xhigh", "max"), text
+
+    if key == "ide_integration":
+        if isinstance(value, bool):
+            return True, "true" if value else "false"
+        if isinstance(value, str):
+            text = value.strip().lower()
+            aliases = {"on": "true", "off": "false"}
+            text = aliases.get(text, text)
+            return text in ("auto", "true", "false"), text
+        return False, value
 
     if key in ("mcp_allowed_servers", "mcp_denied_servers"):
         if value is None:
@@ -209,127 +252,6 @@ def _coerce_config_value(key: str, value: Any) -> Tuple[bool, Any]:
         return False, value
 
     return isinstance(value, type(default)), value
-
-
-@dataclass
-class JoshuConfig:
-    """Joshu Configuration Data Class"""
-
-    model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"
-    max_tokens: int = 8192
-    temperature: float = 0.1
-    sandbox_enabled: bool = True
-    # interactive mode settings
-    interactive: bool = True
-    vim_mode: bool = False
-    theme: str = "dark"
-    output_style: str = "default"
-    statusline: str = ""
-    notifications: str = "auto"
-    notify_after_seconds: int = 20
-    update_check: bool = True
-    history_limit: int = 1000
-    # Semantic memory settings
-    semantic_memory_similarity_threshold: float = 0.3
-    semantic_memory_max_results: int = 5
-    semantic_memory_min_content_length: int = 10
-    # Attention mechanism settings
-    attention_enabled: bool = True
-    attention_similarity_weight: float = 0.8
-    attention_recency_weight: float = 0.2
-    max_context_turns: int = 10
-    # Web search settings
-    web_search_enabled: bool = True
-    web_search_max_results: int = 5
-    web_search_timeout: int = 10
-    web_search_provider: str = "auto"
-    searxng_url: str = ""
-    # MCP Server settings
-    mcp_enabled: bool = True
-    defer_mcp_tools: str = "auto"
-    protected_paths: List[str] = field(default_factory=list)
-    allow_paths: List[str] = field(default_factory=list)
-    mask_secrets: bool = True
-    parallel_tools: bool = True
-    lsp: Any = field(default_factory=dict)
-    mcp_discovery_on_startup: bool = True
-    mcp_servers: Dict[str, Any] = field(default_factory=dict)
-    # Model provider settings (see joshu.core.providers)
-    provider: str = "nvidia"
-    providers: Dict[str, Any] = field(default_factory=dict)
-    fallback_providers: List[str] = field(default_factory=list)
-    auto_memory: bool = True
-    request_timeout: float = 120
-    request_retries: int = 3
-    # Agent loop settings
-    agent_max_turns: int = 50
-    repo_map: str = "auto"
-    max_budget_usd: float = 0.0
-    max_request_tokens: int = 0
-    self_review: bool = True
-    verify_command: str = ""
-    subagent_depth: int = 2
-    auto_mode_model: str = ""
-    job_approval_timeout: int = 1800
-    hook_model: str = ""
-    verify_timeout: int = 300
-    thinking: str = "auto"
-    effort: str = ""
-    allow_bypass: bool = True
-    allow_auto_mode: bool = True
-    claude_project_files: bool = True
-    managed_rules_only: bool = False
-    mcp_allowed_servers: Optional[List[str]] = None
-    mcp_denied_servers: Optional[List[str]] = None
-    a2a_allow_bypass: bool = False
-    web_fetch_allow_private: bool = False
-    read_images: bool = True
-    shadow_checkpoints: bool = True
-    telemetry_otlp_endpoint: str = ""
-    edit_format: str = "auto"
-    ide_integration: Any = "auto"
-    retry_broken_replies: bool = True
-    permission_mode: str = "default"
-    context_window: int = 128000
-    compact_threshold: float = 0.8
-    tool_output_limit: int = 16000
-    clear_tool_results_at: int = 60000
-    save_sessions: bool = True
-    hooks: Dict[str, Any] = field(default_factory=dict)
-    model_pricing: Dict[str, Any] = field(default_factory=dict)
-    trusted_projects: List[str] = field(default_factory=list)
-    models: Dict[str, Any] = field(default_factory=dict)
-    permissions: Dict[str, Any] = field(
-        default_factory=lambda: {"allow": [], "ask": [], "deny": []}
-    )
-    diagnostics_enabled: bool = True
-    diagnostics: Dict[str, Any] = field(default_factory=dict)
-    shell_sandbox: Dict[str, Any] = field(default_factory=lambda: {"mode": "off"})
-
-    @classmethod
-    def from_dict(cls, config_dict: Dict[str, Any]) -> "JoshuConfig":
-        """Create JoshuConfig from dictionary, using defaults for missing values."""
-        # Use defaults for missing keys
-        for key, default_value in DEFAULT_CONFIG.items():
-            if key not in config_dict:
-                config_dict[key] = copy.deepcopy(default_value)
-                continue
-
-            is_valid, coerced = _coerce_config_value(key, config_dict[key])
-            if is_valid:
-                config_dict[key] = coerced
-            else:
-                logger.warning(
-                    f"Invalid value for '{key}': {config_dict[key]!r}; "
-                    f"using default {default_value!r}"
-                )
-                config_dict[key] = copy.deepcopy(default_value)
-
-        return cls(**{key: config_dict[key] for key in DEFAULT_CONFIG})
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Convert JoshuConfig to dictionary."""
-        return asdict(self)
 
 
 PROJECT_CONFIG = Path(".joshu") / "config.yaml"
@@ -614,11 +536,11 @@ class ConfigManager:
             logger.warning(f"Not changed: {reason}")
             return False
 
-        setattr(self.config, key, coerced)
         if self.layered:
             self._user_data[key] = coerced
-            if key == "permissions" and "permissions" in self._managed_data:
-                self._rebuild()  # the administrator's rules stay
+            self._rebuild()
+        else:
+            setattr(self.config, key, coerced)
         return True
 
     def reset_to_defaults(self) -> None:

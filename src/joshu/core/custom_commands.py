@@ -31,13 +31,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from joshu.core.frontmatter import parse_frontmatter
 from joshu.extensions.commands import PLACEHOLDER_PATTERN, parse_toml_command
 
 logger = logging.getLogger(__name__)
 
 COMMANDS_SUBDIR = Path(".joshu") / "commands"
 _NAME_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
-_FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
 
 
 @dataclass
@@ -81,8 +81,8 @@ class CustomCommand:
 def command_dirs(cwd: Optional[Path] = None) -> List[Path]:
     """Directories searched for commands, lowest priority first."""
     from joshu.core.claude_compat import claude_project_files
+    from joshu.core.paths import joshu_home
     from joshu.core.plugins import plugin_dirs
-    from joshu.core.sessions import joshu_home
 
     cwd = cwd or Path.cwd()
     claude = [cwd / ".claude" / "commands"] if claude_project_files() else []
@@ -113,17 +113,11 @@ def load_command(path: Path) -> Optional[CustomCommand]:
         except OSError as e:
             logger.warning(f"Could not read command {path}: {e}")
             return None
-        description = ""
-        match = _FRONT_MATTER.match(text)
-        if match:
-            for line in match.group(1).splitlines():
-                key, _, value = line.partition(":")
-                if key.strip() == "description":
-                    description = value.strip().strip("\"'")
-            text = text[match.end() :]
-        if not text.strip():
+        meta, body = parse_frontmatter(text)
+        description = str(meta.get("description") or "").strip()
+        if not body.strip():
             return None
-        return CustomCommand(path.stem, text.strip(), description=description, path=path)
+        return CustomCommand(path.stem, body.strip(), description=description, path=path)
 
     if path.suffix == ".toml":
         parsed = parse_toml_command(path)

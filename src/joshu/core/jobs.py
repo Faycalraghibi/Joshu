@@ -30,6 +30,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from joshu.core.fs_atomic import atomic_write_json
+
 RUNNING, DONE, FAILED, STOPPED, LOST = "running", "done", "failed", "stopped", "lost"
 
 
@@ -72,22 +74,8 @@ class Job:
         return self.directory / "output.log"
 
     def save(self) -> None:
-        import threading
-        import time
-
-        self.directory.mkdir(parents=True, exist_ok=True)
         # Own temporary file per writer (the job, `joshu jobs` in another terminal)
-        tmp = self.directory / f"job.json.{os.getpid()}.{threading.get_ident()}.tmp"
-        tmp.write_text(json.dumps(asdict(self), indent=1), encoding="utf-8")
-        for attempt in range(50):
-            try:
-                tmp.replace(self.directory / "job.json")
-                return
-            except PermissionError:
-                # Windows refuses while another process is reading job.json
-                if attempt == 49:
-                    raise
-                time.sleep(0.02)
+        atomic_write_json(self.directory / "job.json", asdict(self), indent=1, retries=50)
 
 
 def jobs_dir() -> Path:
@@ -282,7 +270,7 @@ def decide(job_id: str, allow: bool) -> Job:
     job = load(job_id)
     if job.status != RUNNING or not job.pending:
         raise JobError(f"Job {job.id} isn't waiting for an approval")
-    (job.directory / DECISION_FILE).write_text(json.dumps({"allow": allow}), encoding="utf-8")
+    atomic_write_json(job.directory / DECISION_FILE, {"allow": allow})
     return job
 
 

@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -281,23 +281,7 @@ BUILTIN_PROVIDERS: Dict[str, Provider] = {
     ]
 }
 
-_PROVIDER_FIELDS = {
-    "base_url",
-    "api_key_env",
-    "api_key",
-    "headers",
-    "default_model",
-    "requires_key",
-    "description",
-    "request_options",
-    "cache_control_models",
-    "no_thinking_options",
-    "high_effort_options",
-    "protocol",
-    "api_key_command",
-    "api_key_ttl",
-    "auth",
-}
+_PROVIDER_FIELDS = {f.name for f in fields(Provider) if f.name != "name"}
 _PROTOCOLS = {"openai", "anthropic", "openai_responses"}
 
 
@@ -318,30 +302,30 @@ def get_providers(overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Provi
         ProviderError: for malformed entries.
     """
     providers = dict(BUILTIN_PROVIDERS)
-    for name, fields in (overrides or {}).items():
-        if not isinstance(fields, dict):
+    for name, raw_fields in (overrides or {}).items():
+        if not isinstance(raw_fields, dict):
             raise ProviderError(f"Provider '{name}' must be a mapping of settings")
-        unknown = set(fields) - _PROVIDER_FIELDS
+        unknown = set(raw_fields) - _PROVIDER_FIELDS
         if unknown:
             raise ProviderError(
                 f"Provider '{name}' has unknown settings: {', '.join(sorted(unknown))}"
             )
 
-        if fields.get("auth", "api_key") not in ("api_key", "bearer"):
+        if raw_fields.get("auth", "api_key") not in ("api_key", "bearer"):
             raise ProviderError(f"Provider '{name}': auth must be api_key or bearer")
-        if fields.get("protocol", "openai") not in _PROTOCOLS:
+        if raw_fields.get("protocol", "openai") not in _PROTOCOLS:
             raise ProviderError(
-                f"Provider '{name}' has an unknown protocol '{fields['protocol']}' "
+                f"Provider '{name}' has an unknown protocol '{raw_fields['protocol']}' "
                 f"(use {' or '.join(sorted(_PROTOCOLS))})"
             )
 
         if name in providers:
-            providers[name] = replace(providers[name], **fields)
+            providers[name] = replace(providers[name], **raw_fields)
             continue
 
-        if not fields.get("base_url"):
+        if not raw_fields.get("base_url"):
             raise ProviderError(f"Custom provider '{name}' needs a base_url")
-        settings = dict(fields)
+        settings = dict(raw_fields)
         # A custom provider without any key setting is assumed to be local
         settings.setdefault(
             "requires_key",
