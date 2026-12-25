@@ -21,6 +21,7 @@ and model.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -68,13 +69,25 @@ _KNOWN_WINDOWS = [
 ]
 
 
-def known_context_window(model: Optional[str]) -> Optional[int]:
-    """The context window of a known model family, or None."""
-    import re
+def normalize_model_id(model: Optional[str]) -> str:
+    """
+    Canonical lowercase dash-separated model id.
 
-    name = (model or "").lower().rsplit("/", 1)[-1].replace(".", "-")
+    Produces e.g. ``claude-sonnet-4-5`` from ``anthropic/claude-sonnet-4.5``,
+    ``us.anthropic.claude-sonnet-4-5-20250929-v1:0``, ``claude-sonnet-4-5@20250929``,
+    or ``claude-sonnet-4-5-20250929``.
+    """
+    name = (model or "").strip().lower().rsplit("/", 1)[-1]
+    name = name.split("@", 1)[0].replace(".", "-")
     if name.startswith("anthropic-") or "-anthropic-" in name:
         name = name[name.index("anthropic-") + len("anthropic-") :]
+    name = re.sub(r"-v\d+(?::\d+)?$", "", name)  # Bedrock's -v1:0
+    return re.sub(r"-(?:\d{8}|latest)$", "", name)
+
+
+def known_context_window(model: Optional[str]) -> Optional[int]:
+    """The context window of a known model family, or None."""
+    name = normalize_model_id(model)
     for pattern, window in _KNOWN_WINDOWS:
         if re.match(pattern, name):
             return window

@@ -129,6 +129,7 @@ class ChatClient(Protocol):
     """Anything that can run one chat completion with tools."""
 
     model: str
+    context_window: Optional[int]
 
     def complete(
         self,
@@ -139,6 +140,9 @@ class ChatClient(Protocol):
         temperature: float = 0.1,
         on_text: Optional[Callable[[str], None]] = None,
         on_reasoning: Optional[Callable[[str], None]] = None,
+        thinking: Optional[bool] = None,
+        effort: Optional[str] = None,
+        timeout: Optional[float] = None,
     ) -> AssistantTurn:
         """Run one completion; stream text to `on_text` when given, and the
         model's reasoning (from models that expose it) to `on_reasoning`."""
@@ -228,6 +232,16 @@ class OpenAIChatClient:
         if http_client is not None:
             client_kwargs["http_client"] = http_client
         self._client = OpenAI(**client_kwargs)
+
+    def close(self) -> None:
+        """Close the underlying OpenAI/HTTP client safely."""
+        client = getattr(self, "_client", None)
+        close_fn = getattr(client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
 
     def complete(
         self,
@@ -400,17 +414,14 @@ def _describe_error(error: Exception) -> str:
     status = getattr(error, "status_code", None)
     if status is None:
         return str(error)
-    body = getattr(error, "body", None)
-    message = ""
-    if isinstance(body, dict):
-        inner = body.get("error") if isinstance(body.get("error"), dict) else body
-        message = str(inner.get("message") or "")
-    message = " ".join((message or getattr(error, "message", "") or "").split())
-    if len(message) > 300:
-        message = message[:297] + "..."
-    label = {401: "unauthorized (check the API key)", 429: "rate limited"}.get(status, "")
-    head = f"HTTP {status}" + (f" {label}" if label else "")
-    return f"{head}: {message}" if message else head
+    from joshu.core.http_transport import (
+        extract_error_message,
+        format_http_error_detail,
+    )
+
+    fallback = str(getattr(error, "message", "") or "")
+    message = extract_error_message(getattr(error, "body", None), fallback=fallback)
+    return format_http_error_detail(status, message)
 
 
 def _reasoning_delta(delta: Any) -> str:
@@ -472,6 +483,18 @@ class FallbackChatClient:
     @property
     def context_window(self) -> Optional[int]:
         return getattr(self.clients[0], "context_window", None)
+
+    def close(self) -> None:
+        """Close all underlying clients safely."""
+        with self._order_lock:
+            clients = list(self.clients)
+        for client in clients:
+            close_fn = getattr(client, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
 
     def complete(
         self,
