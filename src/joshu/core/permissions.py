@@ -9,54 +9,45 @@ changes state.
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import logging
 import os
 import re
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from joshu.core.safety import assess_command_safety
+from joshu.core.permission_previews import _multi_edit_preview as _multi_edit_preview
+from joshu.core.permission_previews import _notebook_preview as _notebook_preview
+from joshu.core.permission_previews import _patch_preview as _patch_preview
+from joshu.core.permission_previews import _replace_preview as _replace_preview
+from joshu.core.permission_previews import _short as _short
+from joshu.core.permission_previews import _write_preview as _write_preview
+from joshu.core.permission_previews import build_preview as build_preview
+from joshu.core.permission_rules import _RULE_PATTERN as _RULE_PATTERN
+from joshu.core.permission_rules import _RULE_SUBJECT as _RULE_SUBJECT
+from joshu.core.permission_rules import EDIT_TOOLS as EDIT_TOOLS
+from joshu.core.permission_rules import PATCH_TOOL as PATCH_TOOL
+from joshu.core.permission_rules import READ_ONLY_TOOLS as READ_ONLY_TOOLS
+from joshu.core.permission_rules import SHELL_TOOL as SHELL_TOOL
+from joshu.core.permission_rules import PermissionRule as PermissionRule
+from joshu.core.permission_rules import PermissionRules as PermissionRules
+from joshu.core.permission_rules import (
+    _command_part_arguments as _command_part_arguments,
+)
+from joshu.core.permission_rules import _url_matches as _url_matches
+from joshu.core.permission_rules import edit_paths as edit_paths
+from joshu.core.permission_rules import tool_rule_names as tool_rule_names
+from joshu.core.safety import (
+    SHELL_INTERPRETERS,
+    assess_command_safety,
+    is_shell_interpreter,
+    program_name,
+)
 
 logger = logging.getLogger(__name__)
-
-# Tools that never change files or run commands
-READ_ONLY_TOOLS: Set[str] = {
-    "read_file",
-    "list_directory",
-    "glob",
-    "search_file_content",
-    "web_search",
-    "write_todos",
-    "task",
-    "ask_user",
-}
-
-EDIT_TOOLS: Set[str] = {
-    "replace",
-    "write_file",
-    "multi_edit",
-    "notebook_edit",
-    "delete_file",
-    "apply_patch",
-}
-PATCH_TOOL = "apply_patch"
-
-
-def edit_paths(tool_name: str, arguments: Dict[str, Any]) -> List[str]:
-    """The paths an edit tool call changes (apply_patch: every file in its patch)."""
-    if tool_name == PATCH_TOOL:
-        from joshu.tools.apply_patch import patch_paths
-
-        return patch_paths(str(arguments.get("patch", "")))
-    return [str(arguments.get("path", ""))]
-
-
-SHELL_TOOL = "run_shell_command"
 
 
 def allowed_in_plan_mode(tool_name: str, requires_approval: bool) -> bool:
@@ -122,181 +113,6 @@ class PermissionDecision:
 
 
 Approver = Callable[[ApprovalRequest], ApprovalChoice]
-
-
-# Argument a rule's pattern is matched against, per tool
-_RULE_SUBJECT = {
-    SHELL_TOOL: "command",
-    "read_file": "path",
-    "write_file": "path",
-    "replace": "path",
-    "multi_edit": "path",
-    "notebook_edit": "path",
-    "delete_file": "path",
-    "list_directory": "path",
-    PATCH_TOOL: "path",  # matched against each file of the patch
-    "web_fetch": "url",
-}
-_RULE_PATTERN = re.compile(r"^\s*([A-Za-z0-9_.*?-]+)\s*(?:\((.*)\))?\s*$")
-
-
-def tool_rule_names(tool_name: str) -> List[str]:
-    """
-    The names a rule's tool part can match for this tool: its own, and for an
-    MCP tool mcp__<server>__<tool> (the server's own tool name), so rules can
-    name a server's tools whatever Joshu registered them as.
-    """
-    names = [tool_name]
-    from joshu.core.tool_registry import ToolRegistry
-
-    spec = ToolRegistry().get_tool(tool_name)
-    definition = getattr(getattr(spec, "function", None), "definition", None)
-    server = getattr(definition, "server_name", None)
-    if server and getattr(definition, "name", None):
-        names.append(f"mcp__{server}__{definition.name}")
-    return names
-
-
-@dataclass
-class PermissionRule:
-    """
-    `tool` or `tool(pattern)`; the pattern is a glob over the tool's main
-    argument. The tool part may be a glob too (`read_*`, `mcp__github__*`).
-    """
-
-    tool: str
-    pattern: Optional[str] = None
-
-    @classmethod
-    def parse(cls, text: str) -> "PermissionRule":
-        match = _RULE_PATTERN.match(text or "")
-        if not match:
-            raise ValueError(f"Invalid permission rule '{text}': use tool or tool(pattern)")
-        pattern = match.group(2)
-        return cls(match.group(1), pattern.strip() if pattern is not None else None)
-
-    def matches(self, tool_name: str, arguments: Dict[str, Any]) -> bool:
-        if tool_name != self.tool and not self._names_tool(tool_name):
-            return False
-        if self.pattern is None:
-            return True
-        key = _RULE_SUBJECT.get(tool_name)
-        subject = str(arguments.get(key, "")) if key else json.dumps(arguments, sort_keys=True)
-        if key == "path":
-            subject = subject.replace("\\", "/")
-        if tool_name == "web_fetch" and "://" in self.pattern:
-            return _url_matches(subject, self.pattern)
-        return fnmatch.fnmatchcase(subject, self.pattern)
-
-    def _names_tool(self, tool_name: str) -> bool:
-        wildcard = any(c in self.tool for c in "*?")
-        if not wildcard and not self.tool.startswith("mcp__"):
-            return False
-        return any(
-            fnmatch.fnmatchcase(name, self.tool) if wildcard else name == self.tool
-            for name in tool_rule_names(tool_name)
-        )
-
-    def __str__(self) -> str:
-        return self.tool if self.pattern is None else f"{self.tool}({self.pattern})"
-
-
-def _url_matches(url: str, pattern: str) -> bool:
-    """
-    A URL against a pattern like https://*.github.com/*: the host is matched
-    on its own, so the wildcard can't reach into the path or query
-    (https://evil.com/.github.com/x doesn't match).
-    """
-    from urllib.parse import urlsplit
-
-    target, wanted = urlsplit(url), urlsplit(pattern)
-    if wanted.scheme and not fnmatch.fnmatchcase(target.scheme.lower(), wanted.scheme.lower()):
-        return False
-    if not fnmatch.fnmatchcase((target.hostname or "").lower(), (wanted.hostname or "").lower()):
-        return False
-    if wanted.port is not None and target.port != wanted.port:
-        return False
-    rest = target.path + (f"?{target.query}" if target.query else "")
-    wanted_rest = wanted.path + (f"?{wanted.query}" if wanted.query else "")
-    return fnmatch.fnmatchcase(rest or "/", wanted_rest or "/*")
-
-
-@dataclass
-class PermissionRules:
-    """
-    Persistent rules (the `permissions` setting): deny blocks, ask always asks
-    (in every mode but bypass), allow runs without asking.
-    """
-
-    allow: List[PermissionRule] = field(default_factory=list)
-    deny: List[PermissionRule] = field(default_factory=list)
-    ask: List[PermissionRule] = field(default_factory=list)
-
-    @classmethod
-    def from_config(cls, data: Optional[Dict[str, Any]]) -> "PermissionRules":
-        data = data or {}
-        rules = cls()
-        for name in ("allow", "deny", "ask"):
-            for text in data.get(name) or []:
-                try:
-                    getattr(rules, name).append(PermissionRule.parse(str(text)))
-                except ValueError as e:
-                    logger.warning(str(e))
-        return rules
-
-    def denies(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        """
-        The first deny rule matching the call, or any part of a chained shell
-        command. A patch is denied when any of its files is, by an apply_patch
-        or a write_file rule.
-        """
-        names = [tool_name, "write_file"] if tool_name == PATCH_TOOL else [tool_name]
-        for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
-            for name in names:
-                rule = next((r for r in self.deny if r.matches(name, args)), None)
-                if rule is not None:
-                    return rule
-        return None
-
-    def asks(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        """The first ask rule matching the call, or any part of a chained shell command."""
-        for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
-            rule = next((r for r in self.ask if r.matches(tool_name, args)), None)
-            if rule is not None:
-                return rule
-        return None
-
-    def allows(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        """
-        The allow rule covering the call. A chained shell command ("npm test &&
-        curl ...") is covered only when every part is, so a rule like
-        run_shell_command(npm test*) can't approve what is chained after it.
-        """
-        parts = _command_part_arguments(tool_name, arguments)
-        if len(parts) <= 1 and tool_name != PATCH_TOOL:
-            return next((r for r in self.allow if r.matches(tool_name, arguments)), None)
-        found = None
-        for args in parts:
-            rule = next((r for r in self.allow if r.matches(tool_name, args)), None)
-            if rule is None:
-                return None
-            found = found or rule
-        return found
-
-
-def _command_part_arguments(tool_name: str, arguments: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """
-    For a shell call, the arguments of each part of its command run
-    separately; for apply_patch, {"path": ...} for each file of the patch.
-    """
-    if tool_name == PATCH_TOOL:
-        return [{"path": path} for path in edit_paths(tool_name, arguments)]
-    if tool_name != SHELL_TOOL:
-        return []
-    from joshu.core.safety import command_parts
-
-    parts = command_parts(str(arguments.get("command", "")))
-    return [{**arguments, "command": part} for part in parts]
 
 
 def project_approvals_file(cwd: Optional[Path] = None) -> Path:
@@ -669,6 +485,10 @@ class PermissionManager:
         return tool_name in self._always_allowed_tools
 
 
+_INTERPRETERS = SHELL_INTERPRETERS
+_program = program_name
+
+
 def command_key(command: str) -> str:
     """
     Key used for "always allow" on shell commands: the program plus its
@@ -684,40 +504,11 @@ def command_key(command: str) -> str:
         return ""
     # An interpreter runs whatever it is given: approving "python foo.py"
     # must not approve "python -c ..."
-    if _program(tokens[0]) in _INTERPRETERS:
+    if is_shell_interpreter(tokens[0]):
         return " ".join(tokens)
     if len(tokens) > 1 and not tokens[1].startswith("-") and not _looks_like_path(tokens[1]):
         return f"{tokens[0]} {tokens[1]}"
     return tokens[0]
-
-
-_INTERPRETERS = {
-    "python",
-    "python3",
-    "py",
-    "node",
-    "deno",
-    "bun",
-    "perl",
-    "ruby",
-    "php",
-    "bash",
-    "sh",
-    "zsh",
-    "dash",
-    "fish",
-    "cmd",
-    "powershell",
-    "pwsh",
-    "npx",
-    "uvx",
-    "pipx",
-}
-
-
-def _program(word: str) -> str:
-    name = re.split(r"[/\\]", word)[-1].lower()
-    return name[:-4] if name.endswith(".exe") else name
 
 
 def _inside_git_dir(path: str) -> bool:
@@ -790,9 +581,7 @@ def is_read_only_command(
         return False
     if not tokens:
         return False
-    program = Path(tokens[0]).name.lower()
-    if program.endswith(".exe"):
-        program = program[:-4]
+    program = program_name(tokens[0], suffixes=(".exe",))
     if program in READ_ONLY_SUBCOMMANDS:
         if len(tokens) < 2 or tokens[1] not in READ_ONLY_SUBCOMMANDS[program]:
             return False
@@ -818,99 +607,3 @@ def is_read_only_command(
         if target != inside and inside not in target.parents:
             return False
     return True
-
-
-def build_preview(tool_name: str, arguments: Dict[str, Any]) -> str:
-    """Human-readable preview of what a tool call will do."""
-    try:
-        if tool_name == "replace":
-            return _replace_preview(arguments)
-        if tool_name == "multi_edit":
-            return _multi_edit_preview(arguments)
-        if tool_name == "notebook_edit":
-            return _notebook_preview(arguments)
-        if tool_name == "write_file":
-            return _write_preview(arguments)
-        if tool_name == "delete_file":
-            return f"Delete {arguments.get('path', '')}"
-        if tool_name == PATCH_TOOL:
-            from joshu.tools.apply_patch import preview_patch
-
-            return preview_patch(str(arguments.get("patch", "")))
-        if tool_name == SHELL_TOOL:
-            preview = f"$ {arguments.get('command', '')}"
-            if arguments.get("working_directory"):
-                preview += f"\n(in {arguments['working_directory']})"
-            return preview
-    except Exception as e:
-        logger.debug(f"Preview failed for {tool_name}: {e}")
-
-    lines = [f"{key}: {_short(value)}" for key, value in arguments.items()]
-    return "\n".join(lines) if lines else "(no arguments)"
-
-
-def _multi_edit_preview(arguments: Dict[str, Any]) -> str:
-    from joshu.tools.edit_tools import apply_edits
-    from joshu.tools.filesystem_tools import generate_diff, resolve_path
-
-    resolved = resolve_path(str(arguments.get("path", "")))
-    content = resolved.read_bytes().decode("utf-8")
-    try:
-        updated = apply_edits(content, list(arguments.get("edits") or []))
-    except ValueError as e:
-        return f"(the edits can't be applied: {e})"
-    return generate_diff(
-        content.replace("\r\n", "\n"), updated.replace("\r\n", "\n"), resolved.name
-    )
-
-
-def _notebook_preview(arguments: Dict[str, Any]) -> str:
-    mode = arguments.get("edit_mode") or "replace"
-    where = arguments.get("cell_id") or arguments.get("cell_index")
-    lines = [f"{mode} cell {where if where is not None else '(start)'} in {arguments.get('path')}"]
-    if mode != "delete":
-        lines += ["", str(arguments.get("new_source", ""))[:2000]]
-    return "\n".join(lines)
-
-
-def _replace_preview(arguments: Dict[str, Any]) -> str:
-    from joshu.tools.filesystem_tools import (
-        generate_diff,
-        resolve_path,
-        tolerant_replace,
-    )
-
-    path = str(arguments.get("path", ""))
-    resolved = resolve_path(path)
-    content = resolved.read_text(encoding="utf-8")
-    old = str(arguments.get("old_string", ""))
-    new = str(arguments.get("new_string", ""))
-    if old not in content:
-        # The tool also applies an edit that differs only in whitespace:
-        # show that diff rather than saying it will fail
-        tolerant = None if arguments.get("all_occurrences") else tolerant_replace(content, old, new)
-        if tolerant is not None:
-            return generate_diff(content, tolerant[0], path) or "(no change)"
-        return f"{path}: old_string not found (the tool will fail)"
-    count = -1 if arguments.get("all_occurrences") else 1
-    return generate_diff(content, content.replace(old, new, count), path) or "(no change)"
-
-
-def _write_preview(arguments: Dict[str, Any]) -> str:
-    from joshu.tools.filesystem_tools import generate_diff, resolve_path
-
-    path = str(arguments.get("path", ""))
-    resolved = resolve_path(path)
-    new = str(arguments.get("content", ""))
-    if resolved.exists():
-        old = resolved.read_text(encoding="utf-8")
-        return generate_diff(old, new, path) or "(no change)"
-    line_count = new.count("\n") + (1 if new and not new.endswith("\n") else 0)
-    head = "\n".join(f"+{line}" for line in new.splitlines()[:40])
-    more = "\n..." if line_count > 40 else ""
-    return f"New file {path} ({line_count} lines)\n{head}{more}"
-
-
-def _short(value: Any, limit: int = 200) -> str:
-    text = value if isinstance(value, str) else repr(value)
-    return text if len(text) <= limit else text[:limit] + "..."
