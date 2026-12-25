@@ -88,8 +88,8 @@ def load_mcp_tools(
         return 0
 
     try:
+        from joshu.mcp.config_loader import load_mcp_servers_from_config
         from joshu.mcp.discovery import register_mcp_tools_with_joshu
-        from joshu.ui.cli_handlers.mcp_handler import load_mcp_servers_from_config
 
         load_mcp_servers_from_config()
         if not config.get("mcp_discovery_on_startup", True):
@@ -120,9 +120,9 @@ def load_new_mcp_servers(report: Optional[Callable[[str], None]] = None) -> int:
     if not get_config_manager().get("mcp_enabled", True):
         return 0
     try:
+        from joshu.mcp.config_loader import load_mcp_servers_from_config
         from joshu.mcp.discovery import register_mcp_tools_with_joshu
         from joshu.mcp.registry import get_mcp_registry
-        from joshu.ui.cli_handlers.mcp_handler import load_mcp_servers_from_config
 
         registry = get_mcp_registry()
         before = {server.name for server in registry.list_servers()}

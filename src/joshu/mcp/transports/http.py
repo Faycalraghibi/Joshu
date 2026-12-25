@@ -24,8 +24,6 @@ import asyncio
 import itertools
 import json
 import logging
-import os
-import re
 import subprocess
 from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
@@ -33,6 +31,7 @@ from urllib.parse import urljoin
 import httpx
 
 from joshu import __version__
+from joshu.core.env_expand import expand_variables as expand_variables
 from joshu.mcp.exceptions import (
     MCPConnectionError,
     MCPTimeoutError,
@@ -53,13 +52,6 @@ logger = logging.getLogger(__name__)
 
 LATEST_PROTOCOL_VERSION = "2025-06-18"
 HELPER_TIMEOUT = 15
-
-
-def expand_variables(value: str) -> str:
-    """${VAR} replaced by the environment variable (empty when unset)."""
-    return re.sub(
-        r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), ""), value
-    )
 
 
 def resolve_headers(config: MCPServerConfig) -> Dict[str, str]:

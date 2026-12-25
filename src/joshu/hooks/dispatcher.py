@@ -458,7 +458,7 @@ class HookDispatcher:
         """POST the payload to an http hook; a 2xx JSON body is its answer."""
         import httpx
 
-        from joshu.mcp.transports.http import expand_variables
+        from joshu.core.env_expand import expand_variables
 
         headers = {k: expand_variables(str(v)) for k, v in hook.headers.items()}
         headers.setdefault("Content-Type", "application/json")
