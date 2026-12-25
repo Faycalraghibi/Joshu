@@ -130,6 +130,8 @@ _RULE_SUBJECT = {
     "read_file": "path",
     "write_file": "path",
     "replace": "path",
+    "multi_edit": "path",
+    "notebook_edit": "path",
     "delete_file": "path",
     "list_directory": "path",
     PATCH_TOOL: "path",  # matched against each file of the patch
@@ -180,14 +182,7 @@ class PermissionRule:
             return True
         key = _RULE_SUBJECT.get(tool_name)
         subject = str(arguments.get(key, "")) if key else json.dumps(arguments, sort_keys=True)
-        if tool_name in (
-            "read_file",
-            "write_file",
-            "replace",
-            "delete_file",
-            "list_directory",
-            PATCH_TOOL,
-        ):
+        if key == "path":
             subject = subject.replace("\\", "/")
         if tool_name == "web_fetch" and "://" in self.pattern:
             return _url_matches(subject, self.pattern)

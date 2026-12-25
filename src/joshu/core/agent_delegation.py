@@ -157,7 +157,8 @@ class AgentDelegationMixin:
         `editor` (edits in its own worktree) or a defined one. Its answer is
         added to the conversation so the main agent knows what it did.
         """
-        tool = self._local_tools.get("task")
+        with self._state_lock:
+            tool = self._local_tools.get("task")
         if tool is None:
             raise ValueError("sub-agents aren't available in this session")
         label = " ".join(task.split())[:40]
@@ -220,15 +221,23 @@ class AgentDelegationMixin:
             try:
                 return sub_agent.run(prompt).text or "(the sub-agent returned no answer)"
             finally:
+                self._cleanup_subagent_hooks(sub_agent)
                 self._add_usage(sub_agent.usage)
                 with self._usage_lock:
                     self.cost.merge(sub_agent.cost)
 
-        return self._run_in_background(record, run)
+        try:
+            return self._run_in_background(record, run)
+        except BaseException:
+            self._cleanup_subagent_hooks(sub_agent)
+            raise
 
     def _run_in_background(self, record: BackgroundTask, run: Callable[[], str]) -> str:
         """Start `run` on a thread as background task `record`."""
-        self.background_tasks[record.id] = record
+        with self._state_lock:
+            self.background_tasks[record.id] = record
+            self._local_tools["task_output"] = self._make_task_output_tool()
+            self._loaded_tools.add("task_output")
 
         def work() -> None:
             try:
@@ -242,8 +251,6 @@ class AgentDelegationMixin:
         threading.Thread(
             target=context.run, args=(work,), name=f"joshu-task-{record.id}", daemon=True
         ).start()
-        self._local_tools["task_output"] = self._make_task_output_tool()
-        self._loaded_tools.add("task_output")
         return (
             f"Started background task {record.id} ({record.description}). Go on with other work: "
             "its answer reaches you in a later message, or read it with "
@@ -252,7 +259,9 @@ class AgentDelegationMixin:
 
     def background_running(self) -> List[Any]:
         """Background tasks (and, for the lead, teammates) still working."""
-        running: List[Any] = [t for t in self.background_tasks.values() if not t.done.is_set()]
+        with self._state_lock:
+            tasks = list(self.background_tasks.values())
+        running: List[Any] = [t for t in tasks if not t.done.is_set()]
         if self.team is not None and self.team_name == "lead":
             running += self.team.running()
         return running
@@ -352,13 +361,14 @@ class AgentDelegationMixin:
     def _finished_background_tasks(self) -> List[str]:
         """Answers of background tasks that finished since last time, as notes for the model."""
         notes = []
-        for record in self.background_tasks.values():
-            if record.done.is_set() and not record.delivered:
-                record.delivered = True
-                notes.append(
-                    f"[Background task {record.id} ({record.description}) finished]\n"
-                    f"{record.result}"
-                )
+        with self._state_lock:
+            for record in list(self.background_tasks.values()):
+                if record.done.is_set() and not record.delivered:
+                    record.delivered = True
+                    notes.append(
+                        f"[Background task {record.id} ({record.description}) finished]\n"
+                        f"{record.result}"
+                    )
         return notes
 
     def _can_edit_in_worktrees(self) -> bool:
@@ -494,24 +504,20 @@ class AgentDelegationMixin:
                 )
                 permissions.reviewer = self.permissions.reviewer
 
-        session_id = None
-        if spec.hooks and spec.trusted():
-            from joshu.hooks.dispatcher import get_hook_dispatcher
-
-            # Its own session id: the hooks fire for this agent only
-            session_id = f"{self.session_id}-sub-{spec.name}"
-            for problem in get_hook_dispatcher().set_session_hooks(session_id, spec.hooks):
-                logger.warning(f"Agent {spec.name}: {problem}")
-        elif spec.hooks:
-            logger.warning(f"Agent {spec.name}: hooks ignored (the project isn't trusted)")
-
         client = self.client
         if spec.model and spec.model != getattr(self.client, "model", None):
             from joshu.core import agent as agent_mod
 
             client = agent_mod.create_chat_client(spec.model)
 
-        return self._make_subagent(
+        session_id = None
+        if spec.hooks and spec.trusted():
+            # Its own unique session id: the hooks fire for this agent run only
+            session_id = f"{self.session_id}-sub-{spec.name}-{uuid.uuid4().hex[:6]}"
+        elif spec.hooks:
+            logger.warning(f"Agent {spec.name}: hooks ignored (the project isn't trusted)")
+
+        sub_agent = self._make_subagent(
             permissions,
             f"{spec.name}: {label}",
             max_turns=spec.max_turns or SUBAGENT_MAX_TURNS,
@@ -521,6 +527,24 @@ class AgentDelegationMixin:
             quiet=quiet,
             session_id=session_id,
         )
+        if session_id is not None:
+            from joshu.hooks.dispatcher import get_hook_dispatcher
+
+            for problem in get_hook_dispatcher().set_session_hooks(session_id, spec.hooks):
+                logger.warning(f"Agent {spec.name}: {problem}")
+            sub_agent._session_hooks_id = session_id
+        return sub_agent
+
+    @staticmethod
+    def _cleanup_subagent_hooks(sub_agent: "Agent") -> None:
+        """Remove per-subagent session hooks registered for `sub_agent`."""
+        session_id = getattr(sub_agent, "_session_hooks_id", None)
+        if not session_id:
+            return
+        from joshu.hooks.dispatcher import get_hook_dispatcher
+
+        get_hook_dispatcher().set_session_hooks(session_id, {})
+        sub_agent._session_hooks_id = None
 
     def _subagent_mode(self, spec: SubagentSpec) -> PermissionMode:
         """

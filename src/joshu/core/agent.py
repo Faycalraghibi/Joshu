@@ -236,6 +236,9 @@ class Agent(
         self._registry = load_builtin_tools()
         self._formatter = ToolExecutor(self._registry)
         self._tool_names = set(tool_names) if tool_names is not None else None
+        # Protects mutable tool / background-task collections shared with worker threads
+        self._state_lock = threading.RLock()
+        self._repo_map_lock = threading.Lock()
         self._local_tools: Dict[str, ToolSpec] = {}
         # Deferred (MCP) tools whose definitions the model has loaded
         self._loaded_tools: Set[str] = set()

@@ -19,7 +19,6 @@ import re
 from pathlib import Path
 from typing import Optional
 
-MAX_ROUNDS = 2
 OUTPUT_TAIL = 3000  # characters of failing output sent back
 # A shell command that runs tests (the agent ran them itself)
 TEST_COMMAND = re.compile(

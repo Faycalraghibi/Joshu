@@ -231,11 +231,14 @@ class AgentPipelineMixin:
             return False
         if sensitive_reason(call.name, arguments):
             return False
-        if call.name == "task" and arguments.get("agent"):
-            spec = self.subagents.get(str(arguments["agent"]))
-            # Custom sub-agents with write tools may ask for approval: run them alone
-            if spec is None or (spec.tools and not set(spec.tools) <= PARALLEL_SAFE_TOOLS):
+        if call.name == "task":
+            if arguments.get("background"):
                 return False
+            if arguments.get("agent"):
+                spec = self.subagents.get(str(arguments["agent"]))
+                # Custom sub-agents with write tools may ask for approval: run them alone
+                if spec is None or (spec.tools and not set(spec.tools) <= PARALLEL_SAFE_TOOLS):
+                    return False
         return True
 
     def _prewarm_parallel_reviews(self, calls: List[ToolCall]) -> None:
@@ -416,29 +419,33 @@ class AgentPipelineMixin:
 
         if call.name in EDIT_TOOLS:
             self._snapshot_target(call.name, arguments)
-        if call.name == "run_shell_command" and "install_skill" in self._local_tools:
-            from joshu.core.skill_install import skills_add_part
+        if call.name == "run_shell_command":
+            with self._state_lock:
+                install_spec = self._local_tools.get("install_skill")
+            if install_spec is not None:
+                from joshu.core.skill_install import skills_add_part
 
-            command = skills_add_part(str(arguments.get("command", "")))
-            if command is not None:
-                # `npx skills add` would install for every agent it knows; Joshu's
-                # installer fetches the same thing and puts it where Joshu looks
-                return _Prepared(call, self._local_tools["install_skill"], {"source": command})
+                command = skills_add_part(str(arguments.get("command", "")))
+                if command is not None:
+                    # `npx skills add` would install for every agent it knows; Joshu's
+                    # installer fetches the same thing and puts it where Joshu looks
+                    return _Prepared(call, install_spec, {"source": command})
         return _Prepared(call, spec, arguments)
 
     def _start(self, prepared: "_Prepared") -> None:
         call, arguments = prepared.call, prepared.arguments
         self.events.on_tool_start(call.name, arguments)
         # A deferred tool the model called directly stays offered from now on
-        self._loaded_tools.add(call.name)
+        with self._state_lock:
+            self._loaded_tools.add(call.name)
+            if call.name == "run_shell_command" and arguments.get("background"):
+                self._loaded_tools.update({"bash_output", "kill_bash"})
+            if call.name == "run_shell_command" and arguments.get("interactive"):
+                self._loaded_tools.update({"bash_output", "kill_bash", "bash_input"})
         if call.name in EDIT_TOOLS or (
             call.name == "run_shell_command" and not self._is_read_only_shell(arguments)
         ):
             self._changed_this_request = True
-        if call.name == "run_shell_command" and arguments.get("background"):
-            self._loaded_tools.update({"bash_output", "kill_bash"})
-        if call.name == "run_shell_command" and arguments.get("interactive"):
-            self._loaded_tools.update({"bash_output", "kill_bash", "bash_input"})
 
     def _is_read_only_shell(self, arguments: Dict[str, Any]) -> bool:
         """True when a shell call is a single read-only command inside the project."""
@@ -567,7 +574,9 @@ class AgentPipelineMixin:
             return None
         if name == "load_tools":
             return self._load_tools_spec() if self.deferred_tools() else None
-        spec = self._local_tools.get(name) or self._registry.get_tool(name)
+        with self._state_lock:
+            local = self._local_tools.get(name)
+        spec = local or self._registry.get_tool(name)
         if spec is None or not spec.enabled:
             return None
         return spec
