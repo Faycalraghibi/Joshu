@@ -1243,10 +1243,13 @@ def _ask_one(question: Any) -> Any:
         from joshu.ui.menu import MenuUnavailable, menu, multi_menu
 
         try:
+            from joshu.ui.interactive.tui import active_tui
+
+            prompt_text = question.question if active_tui() is not None else ""
             if question.multi_select:
-                chosen = multi_menu("", options, cancel=None)
+                chosen = multi_menu(prompt_text, options, cancel=None)
             else:
-                picked = menu("", options, cancel=None)
+                picked = menu(prompt_text, options, cancel=None)
                 chosen = None if picked is None else [picked]
         except MenuUnavailable:
             chosen = _ask_typed(question, options)

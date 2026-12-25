@@ -25,6 +25,16 @@ def can_show_menu() -> bool:
         return False
 
 
+def _run_app(make_app: Any) -> Any:
+    """Create and run a prompt_toolkit Application, suspending ResponsiveTUI if active."""
+    from joshu.ui.interactive.tui import active_tui
+
+    tui = active_tui()
+    if tui is not None:
+        return tui.run_sub_app(make_app)
+    return make_app().run()
+
+
 def menu(
     question: Any,
     options: Sequence[Tuple[Any, Any]],
@@ -57,17 +67,20 @@ def menu(
 
         keys.add(str(number), eager=True)(pick)
 
-    chooser = ChoiceInput(message=question, options=list(options), default=default, symbol="❯")
-    try:
-        app = chooser._create_application()
-    except Exception as e:  # e.g. a Windows pipe or mintty instead of a console
-        raise MenuUnavailable(str(e)) from e
-    control = app.layout.current_control
-    # Bindings merged later win over the list's own (which only select)
-    control.key_bindings = (
-        merge_key_bindings([control.key_bindings, keys]) if control.key_bindings else keys
-    )
-    return app.run()
+    def _build_app():
+        chooser = ChoiceInput(message=question, options=list(options), default=default, symbol="❯")
+        try:
+            app = chooser._create_application()
+        except Exception as e:  # e.g. a Windows pipe or mintty instead of a console
+            raise MenuUnavailable(str(e)) from e
+        control = app.layout.current_control
+        # Bindings merged later win over the list's own (which only select)
+        control.key_bindings = (
+            merge_key_bindings([control.key_bindings, keys]) if control.key_bindings else keys
+        )
+        return app
+
+    return _run_app(_build_app)
 
 
 def multi_menu(question: Any, options: Sequence[Tuple[Any, Any]], *, cancel: Any = None) -> Any:
@@ -115,8 +128,11 @@ def multi_menu(question: Any, options: Sequence[Tuple[Any, Any]], *, cancel: Any
     )
     hint = Label(text="  space to select, enter to confirm, esc to skip", style="class:hint")
     body = HSplit([Label(text=question), checkboxes, hint])
-    try:
-        app = Application(layout=Layout(body, focused_element=checkboxes), full_screen=False)
-    except Exception as e:  # e.g. a Windows pipe or mintty instead of a console
-        raise MenuUnavailable(str(e)) from e
-    return app.run()
+
+    def _build_app():
+        try:
+            return Application(layout=Layout(body, focused_element=checkboxes), full_screen=False)
+        except Exception as e:  # e.g. a Windows pipe or mintty instead of a console
+            raise MenuUnavailable(str(e)) from e
+
+    return _run_app(_build_app)

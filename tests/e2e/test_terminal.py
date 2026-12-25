@@ -160,8 +160,9 @@ def test_keys_in_a_real_terminal(terminal):
     mark = terminal.mark()
     terminal.send("/xcost\x1b", pause=0.8)
     terminal.send("0lx", pause=0.6)
+    assert terminal.wait_drawn("N /cost"), terminal.rendered()[-2000:]
     terminal.send("\r", pause=1.0)
-    assert terminal.wait_for("N /cost", mark), terminal.screen[-2000:]
+    assert terminal.wait_for("No agent conversation yet.", mark), terminal.screen[-2000:]
 
     # Ctrl+D on an empty prompt exits
     terminal.send("\x04", pause=0)
@@ -172,10 +173,12 @@ def test_keys_in_a_real_terminal(terminal):
 
 
 def scripted(tmp_path, script, config=""):
+    from joshu.ui.interactive.prompt import PLACEHOLDER
+
     (tmp_path / "config.yaml").write_text("mcp_enabled: false\n" + config, encoding="utf-8")
     term = Terminal(tmp_path, script)
     # The placeholder shows in every permission mode
-    assert term.wait_for("explain this codebase", seconds=60), term.screen[-2000:]
+    assert term.wait_for(PLACEHOLDER, seconds=60), term.screen[-2000:]
     return term
 
 
