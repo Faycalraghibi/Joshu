@@ -407,6 +407,8 @@ class InteractiveMode:
         self.type_ahead = ""
         from joshu.ui import agent_ui as agent_ui_module
 
+        prev_queued_messages = agent_ui_module.queued_messages
+        prev_input_hint = agent_ui_module.input_hint
         agent_ui_module.queued_messages = lambda: list(self.queued)
         agent_ui_module.input_hint = self._mode_hint
         try:
@@ -425,6 +427,8 @@ class InteractiveMode:
             self._show_message(f"Model error: {e}")
             return True
         finally:
+            agent_ui_module.queued_messages = prev_queued_messages
+            agent_ui_module.input_hint = prev_input_hint
             if listener is not None:
                 self.type_ahead = listener.typed
             self.agent_ui.end_request()

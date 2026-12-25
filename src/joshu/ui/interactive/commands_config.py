@@ -12,14 +12,22 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from joshu.ui.interactive.command_registry import get_console as _console
 from joshu.ui.menu import can_show_menu
 from joshu.ui.theme import THEMES, current_theme, style
 
 
-def _console():
-    from joshu.ui import display
+def _run_terminal_prompt(func):
+    """Run a blocking terminal prompt inside ResponsiveTUI's in_terminal() when active."""
+    try:
+        from joshu.ui.interactive.tui import active_tui
 
-    return display.console
+        tui = active_tui()
+    except Exception:
+        tui = None
+    if tui is not None:
+        return tui.run_in_terminal(func)
+    return func()
 
 
 def _confirm(question: str, default: bool) -> bool:
@@ -30,8 +38,9 @@ def _confirm(question: str, default: bool) -> bool:
     try:
         return bool(menu(question, options if default else options[::-1], cancel=False))
     except MenuUnavailable:
+        prompt_text = f"{question} [{'Y/n' if default else 'y/N'}] "
         try:
-            answer = input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+            answer = _run_terminal_prompt(lambda: input(prompt_text)).strip().lower()
         except EOFError:
             return False
         return default if not answer else answer in ("y", "yes")
@@ -163,7 +172,9 @@ class ConfigCommands:
         try:
             from prompt_toolkit import prompt as ask
 
-            key = ask(f"{provider.name} API key ({variable}): ", is_password=True).strip()
+            key = _run_terminal_prompt(
+                lambda: ask(f"{provider.name} API key ({variable}): ", is_password=True)
+            ).strip()
         except (EOFError, KeyboardInterrupt):
             key = ""
         if not key:
@@ -267,6 +278,16 @@ class ConfigCommands:
                     tui = active_tui()
                     if tui is not None:
                         tui.sync_editing_mode()
+                elif key == "theme":
+                    if hasattr(self.interactive_mode, "_init_prompt_toolkit"):
+                        from joshu.ui.interactive.prompt import get_style
+
+                        self.interactive_mode.style = get_style()
+                    from joshu.ui.interactive.tui import active_tui
+
+                    tui = active_tui()
+                    if tui is not None:
+                        tui.sync_theme()
                 self.interactive_mode._show_message(f"Set {key} = {value}")
             else:
                 self.interactive_mode._show_message(
@@ -290,6 +311,11 @@ class ConfigCommands:
             from joshu.ui.interactive.prompt import get_style
 
             mode.style = get_style()
+        from joshu.ui.interactive.tui import active_tui
+
+        tui = active_tui()
+        if tui is not None:
+            tui.sync_theme()
         _preview_theme(name)
         console.print(f"Theme set to {THEMES[name].label}.", highlight=False)
         return True

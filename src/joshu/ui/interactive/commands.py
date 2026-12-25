@@ -14,7 +14,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from joshu.ui.interactive.command_registry import COMMANDS, GROUPS
+from joshu.ui.interactive.command_registry import (
+    COMMANDS,
+    GROUPS,
+)
+from joshu.ui.interactive.command_registry import get_console as _console
 from joshu.ui.interactive.commands_config import ConfigCommands
 from joshu.ui.interactive.commands_runtime import RuntimeCommands
 from joshu.ui.interactive.commands_session import SessionCommands
@@ -77,12 +81,6 @@ jobs:
         with:
           provider: {provider}
 """
-
-
-def _console():
-    from joshu.ui import display
-
-    return display.console
 
 
 def _check(ok: Optional[bool], text: str, detail: str = "") -> Text:
@@ -413,9 +411,29 @@ class CommandHandler(SessionCommands, ConfigCommands, RuntimeCommands):
         if not arg:
             self.interactive_mode._show_message("Usage: /search <query>")
             return True
-        from joshu.ui.cli_handlers.search_handler import handle_search_command
+        from joshu.ui.cli_handlers import search_handler
 
-        handle_search_command(arg, max_results=None)
+        tui = None
+        try:
+            from joshu.ui.interactive.tui import active_tui
+
+            tui = active_tui()
+        except Exception:
+            tui = None
+
+        if tui is None:
+            search_handler.handle_search_command(arg, max_results=None)
+            return True
+
+        has_console = hasattr(search_handler, "console")
+        original_console = getattr(search_handler, "console", None)
+        if has_console:
+            search_handler.console = _console()
+        try:
+            search_handler.handle_search_command(arg, max_results=None)
+        finally:
+            if has_console:
+                search_handler.console = original_console
         return True
 
     def cmd_init(self, arg: str = "") -> bool:

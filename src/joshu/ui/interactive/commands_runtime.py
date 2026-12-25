@@ -7,6 +7,7 @@ from pathlib import Path
 from rich.table import Table
 from rich.text import Text
 
+from joshu.ui.interactive.command_registry import get_console as _console
 from joshu.ui.theme import current_theme, style
 
 REVIEW_PROMPT = """Review the current code changes in this repository.
@@ -35,12 +36,6 @@ PR_COMMENTS_PROMPT = """Bring the review comments of {target} into this conversa
 Use the GitHub CLI: `gh pr view {ref}--json number,title,url,reviews,comments` for the review summaries and general comments, then `gh api repos/{{owner}}/{{repo}}/pulls/<number>/comments` for the inline code comments (get owner and repo with `gh repo view --json owner,name`).
 
 Summarize them grouped by file, with line numbers, the reviewer and what they ask for. Mark which ones look resolved by the current code and which still need work, and suggest how to address each open one. Don't change any files yet."""
-
-
-def _console():
-    from joshu.ui import display
-
-    return display.console
 
 
 class RuntimeCommands:
@@ -127,6 +122,17 @@ class RuntimeCommands:
             else:
                 _console().print(f"Stopped the loop after {mode.loop.runs} run(s).")
                 mode.loop = None
+                cancel_mode = getattr(mode, "_cancel_loop_timer", None)
+                if callable(cancel_mode):
+                    cancel_mode()
+                try:
+                    from joshu.ui.interactive.tui import active_tui
+
+                    tui = active_tui()
+                    if tui is not None:
+                        tui._cancel_loop_timer()
+                except Exception:
+                    pass
             return True
         if not arg:
             if mode.loop is not None:
@@ -193,12 +199,23 @@ class RuntimeCommands:
         mode = self.interactive_mode
         if not mode._ensure_agent():
             return True
-        from joshu.ui.key_listener import CTRL_O, KeyListener
+        in_tui = False
+        try:
+            from joshu.ui.interactive.tui import active_tui
+
+            in_tui = active_tui() is not None
+        except Exception:
+            in_tui = False
 
         mode.agent_ui.begin_request()
         try:
-            with KeyListener({CTRL_O: mode.agent_ui.toggle_verbose}):
+            if in_tui:
                 text = mode.agent.run_subagent(name, task.strip())
+            else:
+                from joshu.ui.key_listener import CTRL_O, KeyListener
+
+                with KeyListener({CTRL_O: mode.agent_ui.toggle_verbose}):
+                    text = mode.agent.run_subagent(name, task.strip())
         except KeyboardInterrupt:
             mode._show_message("\nInterrupted.")
             return True

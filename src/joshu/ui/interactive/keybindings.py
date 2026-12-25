@@ -4,9 +4,21 @@ Vim keys come from prompt_toolkit's own vi mode (`vim_mode: true` or /vim),
 and Ctrl+R history search from its built-in bindings.
 """
 
-import os
 import time
 from typing import Optional
+
+from .actions import (
+    clear_screen_action,
+    cycle_mode_action,
+    has_background_shells,
+    open_editor_action,
+    open_in_editor,
+    open_shell_viewer_action,
+    paste_image_action,
+    paste_image_into,
+    show_output_action,
+    trigger_rewind_action,
+)
 
 try:
     from prompt_toolkit.application import get_app, run_in_terminal
@@ -32,27 +44,6 @@ def vi_normal_mode() -> bool:
     except Exception:
         return False
     return app.editing_mode == EditingMode.VI and app.vi_state.input_mode == InputMode.NAVIGATION
-
-
-def open_in_editor(buffer) -> None:
-    """Edit the input in $VISUAL / $EDITOR (Notepad on Windows when neither is set)."""
-    if os.name == "nt" and not (os.environ.get("VISUAL") or os.environ.get("EDITOR")):
-        os.environ["EDITOR"] = "notepad"
-    buffer.open_in_editor(validate_and_handle=False)
-
-
-def paste_image_into(buffer) -> str:
-    """Attach the clipboard's image to the input (Alt+V); returns the notice to show."""
-    from joshu.ui.clipboard import ClipboardError, grab_clipboard_image, image_reference
-
-    try:
-        path = grab_clipboard_image()
-    except ClipboardError as e:
-        return str(e)
-    if path is None:
-        return "No image in the clipboard"
-    buffer.insert_text(image_reference(path))
-    return ""
 
 
 def configured_keys(interactive_mode):
@@ -129,51 +120,48 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
     @bind(kb, keys, "editor")
     def _(event):
         """Ctrl+G: write the prompt in your editor."""
-        open_in_editor(event.current_buffer)
+        open_editor_action(event.current_buffer, editor_fn=open_in_editor)
 
     @bind(kb, keys, "paste_image")
     def _(event):
         """Alt+V: attach the image in the clipboard."""
-        interactive_mode.notice = paste_image_into(event.current_buffer)
-        event.app.invalidate()
+        paste_image_action(
+            interactive_mode,
+            event.current_buffer,
+            event.app.invalidate,
+            paste_fn=paste_image_into,
+        )
 
     @bind(kb, keys, "cycle_mode")
     def _(event):
         """Shift+Tab cycles default -> accept edits -> auto -> plan (see cycle_mode)."""
-        interactive_mode.cycle_mode()
-        interactive_mode.notice = ""
-        event.app.invalidate()
+        cycle_mode_action(interactive_mode, event.app.invalidate)
 
     @bind(kb, keys, "show_output")
     def _(event):
         """Ctrl+O: the last request's tool output in full."""
-        ui = getattr(interactive_mode, "agent_ui", None)
-        if ui is not None:
-            run_in_terminal(ui.show_expanded)
-        else:
-            interactive_mode.notice = "No tool output yet"
-            event.app.invalidate()
+        show_output_action(
+            interactive_mode,
+            event.app.invalidate,
+            busy=False,
+            in_terminal_runner=run_in_terminal,
+        )
 
     def shells_to_view() -> bool:
         buffer = get_app().current_buffer
         if buffer.text or buffer.complete_state:
             return False
-        try:
-            from joshu.tools.shell_tool import list_background_processes
-
-            return bool(list_background_processes())
-        except Exception:
-            return False
+        return has_background_shells()
 
     @kb.add("down", filter=Condition(shells_to_view))
     def _(event):
         """Down on an empty prompt while background shells exist: the shells viewer."""
-        event.app.exit(result="/bashes")
+        open_shell_viewer_action(lambda cmd: event.app.exit(result=cmd))
 
     @bind(kb, keys, "clear_screen")
     def _(event):
         """Ctrl+L clears the screen, keeping what you typed."""
-        event.app.renderer.clear()
+        clear_screen_action(event.app.renderer.clear)
 
     def rewind_or_clear(event, double: bool) -> None:
         buffer = event.app.current_buffer
@@ -186,12 +174,11 @@ def create_key_bindings(interactive_mode) -> Optional[KeyBindings]:
         now = time.monotonic()
         if double or now - getattr(interactive_mode, "_last_esc", 0.0) < 0.8:
             interactive_mode._last_esc = 0.0
-            agent = getattr(interactive_mode, "agent", None)
-            if agent is not None and agent.requests():
-                event.app.exit(result="/rewind")
-            else:
-                interactive_mode.notice = "Nothing to rewind"
-                event.app.invalidate()
+            trigger_rewind_action(
+                interactive_mode,
+                lambda cmd: event.app.exit(result=cmd),
+                event.app.invalidate,
+            )
             return
         interactive_mode._last_esc = now
 
