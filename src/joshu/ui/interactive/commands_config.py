@@ -255,7 +255,7 @@ class ConfigCommands:
                 value = value.lower() == "true"
             elif value.isdigit():
                 value = int(value)
-            elif value.replace(".", "").isdigit():
+            elif value.replace(".", "", 1).isdigit():
                 value = float(value)
 
             if self.config_manager.set(key, value):

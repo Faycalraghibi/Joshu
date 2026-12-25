@@ -483,25 +483,6 @@ class SessionCommands:
 
         parts = command.split(maxsplit=2)
 
-        if len(parts) == 1:
-            self.interactive_mode._show_message("📚 Semantic Memory Commands:")
-            self.interactive_mode._show_message("")
-            self.interactive_mode._show_message(
-                "  /memory status          - Show memory statistics"
-            )
-            self.interactive_mode._show_message(
-                "  /memory search <query>  - Search for similar past conversations"
-            )
-            self.interactive_mode._show_message(
-                "  /memory clear           - Clear all semantic memories"
-            )
-            self.interactive_mode._show_message("")
-            self.interactive_mode._show_message(
-                "💡 Semantic memory allows Joshu to recall relevant past conversations"
-            )
-            self.interactive_mode._show_message("   based on meaning, not just recency.")
-            return True
-
         subcommand = parts[1].lower()
 
         if subcommand == "status":
@@ -572,8 +553,6 @@ class SessionCommands:
             self.interactive_mode._show_message("")
 
             for i, entry in enumerate(results, 1):
-                from datetime import datetime
-
                 timestamp_str = "Unknown"
                 if entry.timestamp:
                     try:

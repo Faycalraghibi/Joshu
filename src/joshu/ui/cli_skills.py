@@ -63,7 +63,7 @@ def add(
         request.skills.append(name)
     pick = None
     if sys.stdin.isatty() and sys.stdout.isatty():
-        from joshu.ui.interactive.commands import _pick_skills
+        from joshu.ui.interactive.commands_config import _pick_skills
 
         pick = _pick_skills
     console.print(f"Fetching skills from {request.source}...")

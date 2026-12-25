@@ -18,7 +18,7 @@ from joshu.ui.interactive.command_registry import COMMANDS, GROUPS
 from joshu.ui.interactive.commands_config import ConfigCommands
 from joshu.ui.interactive.commands_runtime import RuntimeCommands
 from joshu.ui.interactive.commands_session import SessionCommands
-from joshu.ui.menu import can_show_menu as can_show_menu
+from joshu.ui.menu import can_show_menu as can_show_menu  # noqa: F401
 from joshu.ui.theme import GLYPH, current_theme, style
 
 INIT_PROMPT = """Create or update AGENTS.md at the root of this repository: instructions for AI coding agents working here.
