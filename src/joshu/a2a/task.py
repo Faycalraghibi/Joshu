@@ -18,7 +18,7 @@ from enum import Enum
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
-from joshu.core.chat_session import ChatSession, ChatSessionConfig, SessionState
+from joshu.core.chat_session import ChatSession, ChatSessionConfig
 from joshu.core.tool_scheduler import CoreToolScheduler, ToolSchedulerConfig
 
 logger = logging.getLogger(__name__)
@@ -38,16 +38,6 @@ class TaskState(Enum):
     CANCELED = "canceled"  # Canceled by user or client disconnect
     FAILED = "failed"  # Execution failed
     COMPLETED = "completed"  # Successfully completed
-
-
-# Mapping from SessionState to TaskState
-_SESSION_STATE_MAP = {
-    SessionState.INITIALIZED: TaskState.SUBMITTED,
-    SessionState.ACTIVE: TaskState.WORKING,
-    SessionState.PAUSED: TaskState.INPUT_REQUIRED,
-    SessionState.COMPLETED: TaskState.COMPLETED,
-    SessionState.ERROR: TaskState.FAILED,
-}
 
 
 class AbortController:

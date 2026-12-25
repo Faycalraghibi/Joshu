@@ -53,11 +53,14 @@ def proposed_changes(tool_name: str, arguments: Dict[str, Any]) -> List[Tuple[st
                 str(arguments.get("old_string", "")),
                 str(arguments.get("new_string", "")),
             )
-            if not before or before not in old:
+            old_norm = old.replace("\r\n", "\n")
+            before_norm = before.replace("\r\n", "\n")
+            after_norm = after.replace("\r\n", "\n")
+            if not before_norm or before_norm not in old_norm:
                 return []
             if arguments.get("all_occurrences"):
-                return [(str(path), old, old.replace(before, after))]
-            return [(str(path), old, old.replace(before, after, 1))]
+                return [(str(path), old_norm, old_norm.replace(before_norm, after_norm))]
+            return [(str(path), old_norm, old_norm.replace(before_norm, after_norm, 1))]
         if tool_name == "multi_edit":
             from joshu.tools.edit_tools import apply_edits
 

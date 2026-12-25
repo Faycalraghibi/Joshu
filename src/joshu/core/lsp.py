@@ -199,6 +199,7 @@ class LSPClient:
         self._pending: Dict[int, Dict[str, Any]] = {}
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
+        self._send_lock = threading.Lock()
         self._diagnostics: Dict[str, List[Dict[str, Any]]] = {}
         self._diagnostics_at: Dict[str, float] = {}
         self._documents: Dict[str, _Document] = {}
@@ -276,17 +277,18 @@ class LSPClient:
     # --------------------------------------------------------------- protocol
 
     def _send(self, message: Dict[str, Any]) -> None:
-        if not self.alive:
-            raise LSPError(f"{self.argv[0]} is not running")
         body = json.dumps(message).encode("utf-8")
         header = f"Content-Length: {len(body)}\r\n\r\n".encode("ascii")
-        try:
-            assert self._process is not None and self._process.stdin is not None
-            self._process.stdin.write(header + body)
-            self._process.stdin.flush()
-        except (OSError, ValueError) as e:
-            self._alive = False
-            raise LSPError(f"{self.argv[0]} stopped: {e}") from e
+        with self._send_lock:
+            if not self.alive:
+                raise LSPError(f"{self.argv[0]} is not running")
+            try:
+                assert self._process is not None and self._process.stdin is not None
+                self._process.stdin.write(header + body)
+                self._process.stdin.flush()
+            except (OSError, ValueError) as e:
+                self._alive = False
+                raise LSPError(f"{self.argv[0]} stopped: {e}") from e
 
     def notify(self, method: str, params: Any) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params})
@@ -870,6 +872,7 @@ def _get_or_create(root: Optional[Path]) -> LSPManager:
 def reset_lsp_manager() -> None:
     """Stop servers and forget the manager (tests, settings changes)."""
     global _manager
-    if _manager is not None:
-        _manager.stop()
-    _manager = None
+    with _manager_lock:
+        if _manager is not None:
+            _manager.stop()
+        _manager = None

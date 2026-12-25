@@ -123,8 +123,9 @@ class ToolExecutor:
 
             # If result is a dict, try to extract meaningful content
             if isinstance(tool_result, dict):
-                # For search results, format nicely
-                if "results" in tool_result and isinstance(tool_result["results"], list):
+                # For web search results, format nicely (other tools like code_nav
+                # also return a "results" list of strings)
+                if self._is_web_search_result(tool_result):
                     return self._format_search_results(tool_result)
                 # Otherwise compact JSON: indentation costs tokens on every later request
                 return json.dumps(tool_result, ensure_ascii=False, default=str)
@@ -134,6 +135,18 @@ class ToolExecutor:
         else:
             # Format error
             return f"Tool execution failed: {result['error']}"
+
+    @staticmethod
+    def _is_web_search_result(tool_result: Dict[str, Any]) -> bool:
+        """Return True when a tool result dict matches the web_search shape."""
+        results = tool_result.get("results")
+        if not isinstance(results, list):
+            return False
+        if results:
+            return all(
+                isinstance(item, dict) and ("url" in item or "title" in item) for item in results
+            )
+        return "query" in tool_result
 
     def _format_search_results(self, search_result: Dict[str, Any]) -> str:
         """
@@ -155,6 +168,9 @@ class ToolExecutor:
         formatted = [f"Search results for '{search_result.get('query', '')}':\n"]
 
         for idx, item in enumerate(results, 1):
+            if not isinstance(item, dict):
+                formatted.append(f"{idx}. {item}\n")
+                continue
             title = item.get("title", "No title")
             url = item.get("url", "")
             snippet = item.get("snippet", "No description")

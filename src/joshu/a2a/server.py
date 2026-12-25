@@ -422,8 +422,8 @@ async def execute_command(
                 )
                 event.data["status"] = result.status.value
                 event.data["command_data"] = result.data
-                if result.error:
-                    event.data["error"] = result.error
+                if result.error_message:
+                    event.data["error"] = result.error_message
                 yield event.to_sse()
 
             # Complete event

@@ -111,25 +111,22 @@ def resolve_path(path: str) -> Path:
     raise ValueError(f"Path '{path}' is outside workspace root")
 
 
-def is_gitignored(path: Path) -> bool:
-    """
-    Check if a path should be ignored based on .gitignore rules.
+def _matching_root(resolved: Path) -> Optional[Path]:
+    """The deepest directory in workspace_dirs() containing `resolved`, or None."""
+    matches = [
+        r for r in (d.resolve() for d in workspace_dirs()) if resolved == r or r in resolved.parents
+    ]
+    return max(matches, key=lambda r: len(r.parts)) if matches else None
 
-    Args:
-        path: Path to check
 
-    Returns:
-        True if the path should be ignored
-    """
-    try:
-        result = subprocess.run(
-            ["git", "check-ignore", "-q", str(path)],
-            capture_output=True,
-            cwd=get_workspace_root(),
-        )
-        return result.returncode == 0
-    except (subprocess.SubprocessError, FileNotFoundError):
-        return False
+def _relative_to_root(item: Path, root: Optional[Path]) -> str:
+    """Format `item` relative to `root`, falling back to `str(item)`."""
+    if root is not None:
+        try:
+            return str(item.relative_to(root))
+        except ValueError:
+            pass
+    return str(item)
 
 
 def gitignored(paths: List[Path]) -> Set[Path]:
@@ -269,6 +266,7 @@ def list_directory_tool(
             if (show_hidden or not item.name.startswith("."))
             and not any(fnmatch.fnmatch(item.name, pattern) for pattern in ignore_patterns)
         ]
+        display_root = _matching_root(resolved)
         ignored = gitignored(items) if respect_gitignore else set()
         for item in items:
             if item in ignored:
@@ -277,7 +275,7 @@ def list_directory_tool(
             stat = item.stat()
             entry = FileEntry(
                 name=item.name,
-                path=str(item.relative_to(get_workspace_root())),
+                path=_relative_to_root(item, display_root),
                 is_directory=item.is_dir(),
                 size=stat.st_size if item.is_file() else 0,
                 modified_at=datetime.fromtimestamp(stat.st_mtime).isoformat(),
@@ -848,7 +846,7 @@ def glob_tool(
         if candidates is None:
             candidates = _walk_files(resolved, pattern)
 
-        workspace_root = get_workspace_root()
+        display_root = _matching_root(resolved)
         scored: List[tuple[float, int, str]] = []
         for rel in candidates:
             if not matcher.match(rel):
@@ -860,7 +858,7 @@ def glob_tool(
                 continue
             if not stat_module.S_ISREG(st.st_mode):
                 continue
-            scored.append((st.st_mtime, st.st_size, str(match.relative_to(workspace_root))))
+            scored.append((st.st_mtime, st.st_size, _relative_to_root(match, display_root)))
 
         # Sort by modification time (newest first)
         scored.sort(key=lambda item: item[0], reverse=True)

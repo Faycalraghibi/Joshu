@@ -474,30 +474,3 @@ def process_url_content(
         "truncated": truncated,
         "error": None,
     }
-
-
-def format_fetch_result(fetch_response: Dict[str, Any]) -> str:
-    """
-    Format fetch results into a human-readable string.
-
-    Args:
-        fetch_response: Response dictionary from process_url_content()
-
-    Returns:
-        Formatted string representation of the fetched content
-    """
-    if not fetch_response.get("success"):
-        return f"Failed to fetch URL: {fetch_response.get('error', 'Unknown error')}"
-
-    output = [f"Content from: {fetch_response.get('source', fetch_response.get('url'))}\n"]
-
-    if fetch_response.get("truncated"):
-        output.append("[Content was truncated due to length]\n")
-
-    if fetch_response.get("instruction"):
-        output.append(f"Processing instruction: {fetch_response['instruction']}\n")
-
-    output.append("---\n")
-    output.append(fetch_response.get("content", "No content available"))
-
-    return "\n".join(output)
