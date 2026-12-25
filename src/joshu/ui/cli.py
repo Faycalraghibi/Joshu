@@ -82,15 +82,15 @@ def start_interactive_mode(*args: Any, **kwargs: Any) -> Any:
 # Initialize app and console
 app = typer.Typer(no_args_is_help=True)
 mcp_app = typer.Typer(help="Manage MCP server integrations.")
-ide_app = typer.Typer(help="Manage IDE / VS Code companion integration.", no_args_is_help=True)
 app.add_typer(mcp_app, name="mcp")
-app.add_typer(ide_app, name="ide")
 
+from .cli_ide import ide_app  # noqa: E402
 from .cli_jobs import jobs_app  # noqa: E402
 from .cli_models import models_app, providers_app, use  # noqa: E402
 from .cli_plugins import plugin_app  # noqa: E402
 from .cli_skills import skills_app  # noqa: E402
 
+app.add_typer(ide_app, name="ide")
 app.add_typer(providers_app, name="providers")
 app.add_typer(models_app, name="models")
 app.add_typer(skills_app, name="skills")
@@ -154,101 +154,22 @@ def run_stream_json(
     session_id: Optional[str] = None,
     fork_session: bool = False,
 ) -> int:
-    """
-    Run requests and print events as JSON lines (see joshu.sdk for the event types).
+    """Run requests and print events as JSON lines (delegates to ``joshu.ui.cli_run``)."""
+    from .cli_run import run_stream_json as _run_stream_json
 
-    With input_format "stream-json", requests are read from stdin, one JSON
-    object per line ({"type": "user", "content": "..."}); otherwise `prompt`
-    is the single request.
-    """
-    import json
-
-    from joshu.core.config import get_config_manager
-    from joshu.core.llm_client import LLMError
-    from joshu.core.sessions import SessionError
-    from joshu.sdk import Session
-
-    def emit(event: Dict[str, Any]) -> None:
-        sys.stdout.write(json.dumps(event, ensure_ascii=False, default=str) + "\n")
-        sys.stdout.flush()
-
-    if input_format not in ("text", "stream-json"):
-        emit({"type": "error", "message": f"Unknown input format '{input_format}'"})
-        return 2
-    if input_format != "stream-json" and not prompt:
-        emit(
-            {"type": "error", "message": "A prompt is required (or use --input-format stream-json)"}
-        )
-        return 2
-
-    config = get_config_manager()
-    try:
-        session = Session(
-            model=model,
-            provider=provider,
-            permission_mode=permission_mode or config.get("permission_mode", "default"),
-            on_event=emit,
-            load_mcp=True,
-            persist=config.get("save_sessions", True),
-            resume=resume or ("last" if continue_last else None),
-            **(agent_options or {}),
-        )
-    except (LLMError, SessionError, ValueError) as e:
-        emit({"type": "error", "message": str(e)})
-        return 1
-    if fork_session and (resume or continue_last):
-        session.agent.fork()
-    if session_id:
-        session.agent.session_id = session_id
-
-    emit(
-        {
-            "type": "system",
-            "session_id": session.session_id,
-            "model": getattr(session.agent.client, "model", None),
-            "cwd": str(session.cwd),
-            "tools": [spec.name for spec in session.agent.tool_specs()],
-        }
+    return _run_stream_json(
+        prompt,
+        model=model,
+        provider=provider,
+        permission_mode=permission_mode,
+        input_format=input_format,
+        resume=resume,
+        continue_last=continue_last,
+        images=images,
+        agent_options=agent_options,
+        session_id=session_id,
+        fork_session=fork_session,
     )
-
-    def requests():
-        if input_format != "stream-json":
-            yield prompt
-            return
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except ValueError:
-                yield line  # plain text line
-                continue
-            if isinstance(message, str):
-                yield message
-            elif isinstance(message, dict):
-                content = message.get("content", message.get("prompt", ""))
-                if isinstance(content, list):  # [{"type": "text", "text": ...}, ...]
-                    content = " ".join(
-                        part.get("text", "") for part in content if isinstance(part, dict)
-                    )
-                if str(content).strip():
-                    yield str(content)
-
-    code = 0
-    try:
-        for index, request in enumerate(requests()):
-            try:
-                session.send(request, images=images if index == 0 else ())
-            except LLMError as e:
-                emit({"type": "error", "message": str(e)})
-                code = 1
-    except KeyboardInterrupt:
-        emit({"type": "error", "message": "interrupted"})
-        code = 130
-    finally:
-        session.close()
-    return code
 
 
 def execute_agent_prompt(
@@ -267,147 +188,34 @@ def execute_agent_prompt(
     fork_session: bool = False,
     output_schema: Optional[Dict[str, Any]] = None,
 ) -> int:
-    """
-    Run a prompt through the tool-using agent.
+    """Run a prompt through the tool-using agent (delegates to ``joshu.ui.cli_run``)."""
+    from .cli_run import execute_agent_prompt as _execute_agent_prompt
 
-    Args:
-        output_schema: JSON Schema the final answer must match (--output-schema)
-
-    Returns:
-        Exit code: 0 on success, 1 on model/config errors or an answer that
-        doesn't match output_schema, 130 when interrupted.
-    """
-    import json
-
-    from joshu.core.llm_client import LLMError
-    from joshu.core.permissions import PermissionMode
-
-    from .agent_ui import create_console_agent
-
-    try:
-        mode = PermissionMode.from_string(permission_mode) if permission_mode else None
-    except ValueError as e:
-        console.print(f"[red]{e}[/red]")
-        return 2
-
-    # Approvals need a person at the terminal
-    can_ask = not headless and sys.stdin.isatty()
-    agent = None
-    ui = None
-    try:
-        agent, ui = create_console_agent(
-            model=model,
-            provider=provider,
-            mode=mode,
-            sandbox=sandbox,
-            interactive=can_ask,
-            quiet=headless,
-            agent_options=agent_options,
-        )
-        if not _restore_session(agent, resume, continue_last):
-            return 1
-        if fork_session and (resume or continue_last):
-            agent.fork()  # a copy of the conversation: the saved one stays as it was
-        if session_id:
-            agent.session_id = session_id
-        if prompt.startswith("/"):
-            from joshu.core.custom_commands import expand_slash_command
-
-            expanded = expand_slash_command(prompt, agent.permissions)
-            if expanded is None:
-                Console(stderr=True).print(
-                    f"[red]Unknown command {prompt.split()[0]}.[/red] "
-                    "Custom commands live in .joshu/commands/ or ~/.joshu/commands/."
-                )
-                return 2
-            prompt = expanded
-
-        from pathlib import Path
-
-        from joshu.core.file_refs import attach_file_refs
-        from joshu.core.images import ImageError, find_image_refs, image_part
-        from joshu.mcp.extras import with_resources
-
-        prompt, referenced = find_image_refs(prompt)
-        prompt = with_resources(prompt)
-        prompt, _files = attach_file_refs(prompt)
-        attached = [Path(p).expanduser() for p in images] + referenced
-        try:
-            for path in attached:
-                image_part(path)  # validate before calling the model
-        except ImageError as e:
-            Console(stderr=True).print(f"[red]{e}[/red]")
-            return 2
-        ui.begin_request()
-        structured: Any = None
-        schema_errors: List[str] = []
-        if output_schema is not None:
-            from joshu.core.structured_output import (
-                parse_structured,
-                repair_instruction,
-                schema_instruction,
-            )
-
-            prompt = f"{prompt}\n\n{schema_instruction(output_schema)}"
-        response = agent.run(prompt, images=attached)
-        if output_schema is not None:
-            structured, schema_errors = parse_structured(response.text, output_schema)
-            if schema_errors:
-                response = agent.run(repair_instruction(schema_errors))
-                structured, schema_errors = parse_structured(response.text, output_schema)
-    except LLMError as e:
-        Console(stderr=True).print(f"[red]Model error:[/red] {e}")
-        return 1
-    except KeyboardInterrupt:
-        Console(stderr=True).print("\nInterrupted.")
-        return 130
-    finally:
-        if ui is not None:
-            ui.end_request()
-        if agent is not None:
-            agent.end_session()
-
-    if schema_errors:
-        listed = "\n".join(f"  {e}" for e in schema_errors[:10])
-        Console(stderr=True).print(
-            f"[red]The final answer doesn't match the output schema:[/red]\n{listed}"
-        )
-    if output_format == "json":
-        payload = {"result": response.text, **response.metadata}
-        if output_schema is not None:
-            payload["structured_output"] = None if schema_errors else structured
-        print(json.dumps(payload, ensure_ascii=False))
-    elif output_schema is not None and not schema_errors:
-        print(json.dumps(structured, ensure_ascii=False, indent=2))
-    elif headless:
-        print(response.text)
-    else:
-        ui.print_footer(response)
-    return 1 if schema_errors else 0
+    return _execute_agent_prompt(
+        prompt,
+        model=model,
+        permission_mode=permission_mode,
+        headless=headless,
+        output_format=output_format,
+        sandbox=sandbox,
+        provider=provider,
+        resume=resume,
+        continue_last=continue_last,
+        images=images,
+        agent_options=agent_options,
+        session_id=session_id,
+        fork_session=fork_session,
+        output_schema=output_schema,
+        console=console,
+        restore_session_fn=_restore_session,
+    )
 
 
-def _restore_session(agent, resume: Optional[str], continue_last: bool) -> bool:
-    """
-    Load a saved conversation into the agent, if one was requested.
+def _restore_session(agent: Any, resume: Optional[str], continue_last: bool) -> bool:
+    """Load a saved conversation into the agent (delegates to ``joshu.ui.cli_run``)."""
+    from .cli_run import _restore_session as _restore_session_impl
 
-    Returns False (after printing why) when the requested session can't be loaded.
-    """
-    from joshu.core.sessions import SessionError, latest_session, load_session
-
-    err = Console(stderr=True)
-    if resume:
-        try:
-            agent.restore(load_session(resume))
-        except SessionError as e:
-            err.print(f"[red]{e}[/red]")
-            return False
-    elif continue_last:
-        latest = latest_session(agent.cwd)
-        if latest is None:
-            err.print("[yellow]No previous session in this directory; starting a new one.[/yellow]")
-        else:
-            agent.restore(load_session(latest.id))
-    return True
+    return _restore_session_impl(agent, resume, continue_last)
 
 
 @app.command()
@@ -542,47 +350,9 @@ def update(
 @app.command()
 def status() -> None:
     """Show Joshu version, provider, model, mode, and loaded configuration."""
-    from pathlib import Path
+    from .presenters import render_status
 
-    from rich.panel import Panel
-    from rich.table import Table
-    from rich.text import Text
-
-    from joshu import __version__
-    from joshu.core.auto_memory import list_memories
-    from joshu.core.config import get_config_manager
-    from joshu.core.instructions import instruction_files
-    from joshu.core.providers import DEFAULT_PROVIDER
-    from joshu.core.skills import discover_skills
-    from joshu.ui.theme import GLYPH, current_theme, style
-
-    config = get_config_manager()
-    theme = current_theme()
-    rows = [
-        ("Version", f"Joshu v{__version__}"),
-        ("Provider", str(config.get("provider") or DEFAULT_PROVIDER)),
-        ("Model", str(config.get("model") or "-")),
-        ("Mode", str(config.get("permission_mode") or "default").replace("_", " ")),
-        ("Theme", theme.name),
-    ]
-    files = [str(p) for p in instruction_files(Path.cwd())]
-    rows.append(("Instructions", "\n".join(files) if files else "none (run /init)"))
-    rows.append(
-        (
-            "Memory",
-            f"{len(list_memories('project'))} project, {len(list_memories('user'))} user",
-        )
-    )
-    rows.append(("Skills", str(len(discover_skills()))))
-    layers = getattr(config, "layers", []) or []
-    rows.append(("Config", "\n".join(f"{name}: {path}" for name, path in layers) or "-"))
-
-    table = Table.grid(padding=(0, 2))
-    table.add_column(style="dim", no_wrap=True)
-    table.add_column()
-    for key, value in rows:
-        table.add_row(Text(key), Text(str(value)))
-    console.print(Panel(table, title=f"{GLYPH} Joshu status", border_style=style(theme.accent)))
+    render_status(console)
 
 
 @app.command()
@@ -590,102 +360,9 @@ def doctor(
     offline: bool = typer.Option(False, "--offline", help="Skip live model connectivity check."),
 ) -> None:
     """Check Python, provider, API key, model, tools, and configuration."""
-    import platform
-    import shutil
+    from .presenters import render_doctor
 
-    from rich.text import Text
-
-    from joshu.core.config import get_config_manager
-    from joshu.core.lsp import get_lsp_manager
-    from joshu.core.model_catalog import check_model, resolve_named_model
-    from joshu.core.providers import DEFAULT_PROVIDER, ProviderError, get_providers
-    from joshu.ui.theme import GLYPH, current_theme, style
-
-    def _check(ok: Optional[bool], text: str, detail: str = "") -> Text:
-        theme = current_theme()
-        if ok is True:
-            mark, color = "✓", theme.success
-        elif ok is False:
-            mark, color = "✗", theme.error
-        else:
-            mark, color = "!", theme.warning
-        line = Text.assemble((f"  {mark} ", style(color, "bold")), text)
-        if detail:
-            line.append(f"  {detail}", style="dim")
-        return line
-
-    config = get_config_manager()
-    console.print(Text(f"{GLYPH} Checking your setup", style="bold"))
-    console.print(_check(sys.version_info >= (3, 10), f"Python {platform.python_version()}"))
-
-    try:
-        providers = get_providers(config.get("providers") or {})
-    except ProviderError as e:
-        console.print(_check(False, "Provider configuration", str(e)))
-        return
-
-    name = config.get("provider") or DEFAULT_PROVIDER
-    model = config.get("model")
-    named = resolve_named_model(model)
-    if named is not None:
-        name, model = named.provider, named.model
-    provider = providers.get(name)
-    if provider is None:
-        console.print(_check(False, f"Provider '{name}'", "unknown: see joshu providers"))
-        return
-    missing = provider.missing_variables()
-    if missing:
-        console.print(
-            _check(False, f"Provider {name}", f"set {', '.join(missing)} ({provider.base_url})")
-        )
-        return
-    console.print(_check(True, f"Provider {name}", provider.resolved_base_url()))
-
-    if provider.requires_key:
-        source = provider.api_key_env or "api_key in config"
-        if provider.api_key_command:
-            source += f" or `{provider.api_key_command}`"
-        has_key = provider.has_key_source()
-        console.print(_check(has_key, "API key", f"{source} {'set' if has_key else 'missing'}"))
-        if not has_key:
-            return
-
-    model = model or provider.default_model
-    if not model:
-        console.print(_check(False, "Model", "none set: joshu use <model>"))
-        return
-
-    if not offline:
-        with console.status(f"Checking {model}…"):
-            result = check_model(provider, model)
-        if not result.ok:
-            console.print(_check(False, f"Model {model}", result.error[:200]))
-        elif result.tool_call:
-            console.print(
-                _check(True, f"Model {model}", f"answers and calls tools ({result.seconds:.1f}s)")
-            )
-        else:
-            console.print(_check(None, f"Model {model}", "answers but didn't call the test tool"))
-
-    for tool, purpose in (
-        ("git", "version control"),
-        ("rg", "fast search"),
-        ("node", "JavaScript checks"),
-    ):
-        found = shutil.which(tool)
-        console.print(_check(True if found else None, tool, found or f"not found ({purpose})"))
-
-    for language, state in get_lsp_manager().status().items():
-        ok = True if state.startswith(("running", "available")) else None
-        console.print(_check(ok, f"Language server ({language})", state))
-
-    untrusted = getattr(config, "untrusted_project_config", None)
-    if untrusted is not None:
-        console.print(_check(None, "Project config", f"{untrusted} ignored: run joshu trust"))
-    managed = dict(getattr(config, "layers", [])).get("managed")
-    if managed is not None:
-        locked = ", ".join(config.locked_keys()) or "rules only"
-        console.print(_check(True, "Managed settings", f"{managed} (locked: {locked})"))
+    render_doctor(console, offline=offline)
 
 
 @app.command()
@@ -929,132 +606,46 @@ def run(
     ),
 ) -> None:
     """Run a task with the agent, or start interactive mode."""
-    from .run_options import RunOptionError, apply_run_options, check_session_id
+    from .cli_run import run_command
 
-    try:
-        apply_run_options(
-            allowed_tools or [], disallowed_tools or [], add_dir or [], mcp_config or [], settings
-        )
-        if session_id:
-            check_session_id(session_id, bool(resume or continue_last), fork_session)
-        if max_turns is not None and max_turns < 1:
-            raise RunOptionError("--max-turns must be at least 1")
-    except RunOptionError as e:
-        Console(stderr=True).print(f"[red]{e}[/red]")
-        raise typer.Exit(code=2)
-    agent_options: Dict[str, Any] = {
-        key: value
-        for key, value in (
-            ("system_prompt", system_prompt),
-            ("append_system_prompt", append_system_prompt),
-            ("max_turns", max_turns),
-        )
-        if value is not None
-    }
-    if background:
-        from pathlib import Path as _Path
-
-        from .cli_jobs import JobCommands
-
-        ok = JobCommands(console).start(
-            prompt or "",
-            _Path.cwd(),
-            permission_mode or ("bypass" if yes else None),
-            model,
-            provider,
-        )
-        raise typer.Exit(code=0 if ok else 1)
-    if max_budget_usd is not None or max_request_tokens is not None:
-        from joshu.core.config import get_config_manager
-
-        limits = get_config_manager()
-        if max_budget_usd is not None:
-            limits.set("max_budget_usd", float(max_budget_usd))
-        if max_request_tokens is not None:
-            limits.set("max_request_tokens", int(max_request_tokens))
-    if effort is not None:
-        from joshu.core.config import get_config_manager
-
-        if not get_config_manager().set("effort", effort):
-            console.print(
-                f"[red]Unknown effort '{effort}'. Use low, medium, high, xhigh or max.[/red]"
-            )
-            raise typer.Exit(code=2)
-    streaming = "stream-json" in (output_format, input_format)
-    headless = print_mode or output_format in ("json", "stream-json") or streaming
-    schema: Optional[Dict[str, Any]] = None
-    if output_schema is not None:
-        from joshu.core.structured_output import SchemaError, load_schema
-
-        if streaming or interactive:
-            console.print("[red]--output-schema works with text or json output only.[/red]")
-            raise typer.Exit(code=2)
-        try:
-            schema = load_schema(output_schema)
-        except SchemaError as e:
-            console.print(f"[red]{e}[/red]")
-            raise typer.Exit(code=2)
-        headless = True
-    if not headless:
-        print_banner(_current_model)
-
-    if interactive:
-        _start_interactive(model, sandbox, verbose, provider, resume, continue_last)
-        return
-
-    if streaming:
-        _get_handler("setup_logging")(verbose)
-        raise typer.Exit(
-            code=run_stream_json(
-                prompt,
-                model=model,
-                provider=provider,
-                permission_mode=permission_mode or ("bypass" if yes else None),
-                input_format=input_format,
-                resume=resume,
-                continue_last=continue_last,
-                images=image or [],
-                agent_options=agent_options,
-                session_id=session_id,
-                fork_session=fork_session,
-            )
-        )
-
-    if not prompt:
-        console.print("[red]Error: Prompt is required for non-interactive mode.[/red]")
-        console.print("[dim]Use --interactive or -i for interactive mode without a prompt.[/dim]")
-        raise typer.Exit(code=1)
-
-    if output_format not in ("text", "json"):
-        console.print(f"[red]Unknown output format '{output_format}'. Use text or json.[/red]")
-        raise typer.Exit(code=2)
-
-    from joshu.core.config import get_config_manager
-
-    config_manager = get_config_manager()
-    if sandbox is None:
-        sandbox = config_manager.get("sandbox_enabled", True)
-    if yes and permission_mode is None:
-        permission_mode = "bypass"
-
-    _get_handler("setup_logging")(verbose)
-    exit_code = execute_agent_prompt(
-        prompt,
+    run_command(
+        prompt=prompt,
+        interactive=interactive,
+        yes=yes,
         model=model,
-        permission_mode=permission_mode,
-        headless=headless,
-        output_format=output_format,
         sandbox=sandbox,
+        verbose=verbose,
+        permission_mode=permission_mode,
+        print_mode=print_mode,
+        output_format=output_format,
+        input_format=input_format,
         provider=provider,
         resume=resume,
         continue_last=continue_last,
-        images=image or [],
-        agent_options=agent_options,
+        image=image,
+        max_budget_usd=max_budget_usd,
+        max_request_tokens=max_request_tokens,
+        effort=effort,
+        output_schema=output_schema,
+        background=background,
+        system_prompt=system_prompt,
+        append_system_prompt=append_system_prompt,
+        allowed_tools=allowed_tools,
+        disallowed_tools=disallowed_tools,
+        add_dir=add_dir,
+        max_turns=max_turns,
+        mcp_config=mcp_config,
+        settings=settings,
         session_id=session_id,
         fork_session=fork_session,
-        output_schema=schema,
+        console=console,
+        current_model=_current_model,
+        print_banner_fn=print_banner,
+        start_interactive_fn=_start_interactive,
+        get_handler_fn=_get_handler,
+        run_stream_json_fn=run_stream_json,
+        execute_agent_prompt_fn=execute_agent_prompt,
     )
-    raise typer.Exit(code=exit_code)
 
 
 @app.command()
@@ -1294,112 +885,6 @@ def mcp_login_cmd(
 def mcp_logout_cmd(name: str = typer.Argument(..., help="Server name")) -> None:
     """Forget the OAuth tokens saved for a server."""
     _get_handler("mcp_logout")(name)
-
-
-def _print_ide_result(result: Any) -> None:
-    """Render a CommandActionReturn from joshu.commands.ide to the console."""
-    from joshu.commands.types import ErrorActionReturn, MessageActionReturn
-
-    if isinstance(result, ErrorActionReturn):
-        console.print(f"[red]{result.error_message}[/red]")
-        raise typer.Exit(code=1)
-    if isinstance(result, MessageActionReturn):
-        console.print(result.message)
-
-
-# IDE Subcommands
-@ide_app.command("status")
-def ide_status_cmd() -> None:
-    """Show IDE server connection status."""
-    from joshu.commands.ide import ide_status
-
-    _print_ide_result(ide_status())
-
-
-@ide_app.command("context")
-def ide_context_cmd() -> None:
-    """Display current IDE editor context."""
-    from joshu.commands.ide import ide_context
-
-    _print_ide_result(ide_context())
-
-
-@ide_app.command("enable")
-def ide_enable_cmd(
-    workspace: Optional[str] = typer.Option(
-        None, "--workspace", "-w", help="Workspace directory path."
-    ),
-) -> None:
-    """Enable IDE integration and start the local IDE server."""
-    from joshu.commands.ide import ide_enable
-
-    _print_ide_result(ide_enable(workspace_path=workspace))
-
-
-@ide_app.command("disable")
-def ide_disable_cmd() -> None:
-    """Disable IDE integration and stop the local IDE server."""
-    from joshu.commands.ide import ide_disable
-
-    _print_ide_result(ide_disable())
-
-
-@ide_app.command("install")
-def ide_install_cmd() -> None:
-    """Install the Joshu VS Code companion extension."""
-    from joshu.commands.ide import ide_install
-
-    _print_ide_result(ide_install())
-
-
-@ide_app.command("start")
-def ide_start_cmd(
-    workspace: Optional[str] = typer.Option(
-        None, "--workspace", "-w", help="Workspace directory path."
-    ),
-    host: str = typer.Option("127.0.0.1", "--host", help="Host address to bind."),
-    port: int = typer.Option(0, "--port", help="Port to listen on (0 for dynamic)."),
-) -> None:
-    """Start the local IDE server."""
-    from joshu.commands.ide import ide_start
-
-    _print_ide_result(ide_start(workspace_path=workspace, host=host, port=port))
-
-
-@ide_app.command("serve")
-def ide_serve_cmd(
-    workspace: Optional[str] = typer.Option(
-        None, "--workspace", "-w", help="Workspace directory path."
-    ),
-    host: str = typer.Option("127.0.0.1", "--host", help="Host address to bind."),
-    port: int = typer.Option(0, "--port", help="Port to listen on (0 for dynamic)."),
-) -> None:
-    """Run the local IDE server in the foreground until interrupted."""
-    import asyncio
-    import os
-    import threading
-
-    from joshu.ide.server import get_ide_server
-
-    server = get_ide_server()
-    server.config.workspace_path = workspace or os.getcwd()
-    server.config.host = host
-    server.config.port = port
-
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    try:
-        bound_port = loop.run_until_complete(server.start())
-        console.print(
-            f"IDE server listening on http://{host}:{bound_port} "
-            f"(workspace: {server.config.workspace_path}). Press Ctrl+C to stop."
-        )
-        threading.Event().wait()
-    except KeyboardInterrupt:
-        console.print("\nStopping IDE server...")
-    finally:
-        loop.run_until_complete(server.stop())
-        loop.close()
 
 
 def _ensure_utf8_output() -> None:

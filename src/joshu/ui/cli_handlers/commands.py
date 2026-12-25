@@ -1,13 +1,18 @@
 """CLI command handlers."""
 
+from __future__ import annotations
+
 import os
 import subprocess
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import typer
 from rich.console import Console
 
-from joshu.core.context_provider import ContextProvider
+from joshu.ui.presenters import coerce_config_value
+
+if TYPE_CHECKING:
+    from joshu.core.context_provider import ContextProvider
 
 console = Console()
 
@@ -55,14 +60,8 @@ def handle_config(
             console.print("[red]Invalid format. Use key=value[/red]")
             raise typer.Exit(code=1)
 
-        key, value = set.split("=", 1)
-
-        if value.lower() in ("true", "false"):
-            value = value.lower() == "true"
-        elif value.isdigit():
-            value = int(value)
-        elif value.replace(".", "", 1).isdigit():
-            value = float(value)
+        key, raw_value = set.split("=", 1)
+        value = coerce_config_value(raw_value)
 
         if config_manager.set(key, value):
             config_manager.save_config()
