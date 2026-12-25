@@ -3,6 +3,10 @@ File System Tools for Joshu CLI.
 
 Provides controlled file system interaction within a workspace root.
 These tools enable the agent to navigate, read, create, and modify files.
+
+Workspace root management lives in `joshu.tools.workspace` and text-editing
+helpers live in `joshu.tools.text_edit`; this module re-exports them for
+backward compatibility.
 """
 
 from __future__ import annotations
@@ -13,120 +17,49 @@ import os
 import re
 import stat as stat_module
 import subprocess
-from contextlib import contextmanager
-from contextvars import ContextVar
+import sys
+import types
 from dataclasses import dataclass
 from datetime import datetime
-from difflib import unified_diff
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Set
 
 from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker
 from joshu.core.tool_registry import register_tool
+from joshu.tools import text_edit as _text_edit
+from joshu.tools import workspace as _workspace
+
+if TYPE_CHECKING:
+    from joshu.tools.text_edit import _closest_match as _closest_match
+    from joshu.tools.text_edit import _leading as _leading
+    from joshu.tools.text_edit import _with_line_endings as _with_line_endings
+    from joshu.tools.text_edit import closest_match as closest_match
+    from joshu.tools.text_edit import detect_line_ending as detect_line_ending
+    from joshu.tools.text_edit import generate_diff as generate_diff
+    from joshu.tools.text_edit import tolerant_replace as tolerant_replace
+    from joshu.tools.text_edit import with_line_endings as with_line_endings
+    from joshu.tools.workspace import _context_root as _context_root
+    from joshu.tools.workspace import _extra_dirs as _extra_dirs
+    from joshu.tools.workspace import _matching_root as _matching_root
+    from joshu.tools.workspace import _relative_to_root as _relative_to_root
+    from joshu.tools.workspace import _workspace_root as _workspace_root
+    from joshu.tools.workspace import add_workspace_dir as add_workspace_dir
+    from joshu.tools.workspace import (
+        configured_workspace_root as configured_workspace_root,
+    )
+    from joshu.tools.workspace import context_root as context_root
+    from joshu.tools.workspace import get_workspace_root as get_workspace_root
+    from joshu.tools.workspace import matching_root as matching_root
+    from joshu.tools.workspace import relative_to_root as relative_to_root
+    from joshu.tools.workspace import resolve_path as resolve_path
+    from joshu.tools.workspace import set_workspace_root as set_workspace_root
+    from joshu.tools.workspace import workspace as workspace
+    from joshu.tools.workspace import workspace_dirs as workspace_dirs
 
 logger = logging.getLogger(__name__)
 
 # read_file without a line range returns at most this many characters (whole lines)
 READ_MAX_CHARS = 40000
-
-# Default workspace root (can be overridden)
-_workspace_root: Optional[Path] = None
-# The root for the agent running in this context (an editing sub-agent's
-# worktree), over the process-wide one
-_context_root: ContextVar[Optional[Path]] = ContextVar("joshu_workspace_root", default=None)
-# More directories the tools may use (/add-dir), by absolute path
-_extra_dirs: List[Path] = []
-
-
-def add_workspace_dir(path: Union[str, Path]) -> Path:
-    """Allow file tools to work in another directory too; returns its resolved path."""
-    resolved = Path(path).expanduser().resolve()
-    if not resolved.is_dir():
-        raise ValueError(f"Not a directory: {path}")
-    if resolved not in _extra_dirs:
-        _extra_dirs.append(resolved)
-    return resolved
-
-
-def workspace_dirs() -> List[Path]:
-    """The workspace root followed by any added directories."""
-    return [get_workspace_root(), *_extra_dirs]
-
-
-def set_workspace_root(root: Union[str, Path]) -> None:
-    """Set the workspace root for file operations."""
-    global _workspace_root
-    _workspace_root = Path(root).resolve()
-    logger.info(f"Workspace root set to: {_workspace_root}")
-
-
-def get_workspace_root() -> Path:
-    """Get the current workspace root."""
-    override = _context_root.get()
-    if override is not None:
-        return override
-    if _workspace_root is None:
-        return Path.cwd()
-    return _workspace_root
-
-
-def context_root() -> Optional[Path]:
-    """The workspace root set for this context with `workspace()`, if any."""
-    return _context_root.get()
-
-
-@contextmanager
-def workspace(root: Union[str, Path]) -> Iterator[None]:
-    """File tools (and shell commands) in this context work in `root`."""
-    token = _context_root.set(Path(root).resolve())
-    try:
-        yield
-    finally:
-        _context_root.reset(token)
-
-
-def resolve_path(path: str) -> Path:
-    """
-    Resolve a path relative to workspace root.
-
-    Args:
-        path: Path string (relative or absolute)
-
-    Returns:
-        Resolved absolute path within workspace
-
-    Raises:
-        ValueError: If path is outside workspace root
-    """
-    workspace = get_workspace_root()
-    resolved = (workspace / path).resolve()
-
-    # Security: ensure path is within the workspace (or a directory added with /add-dir)
-    for root in (workspace, *_extra_dirs):
-        try:
-            resolved.relative_to(root)
-            return resolved
-        except ValueError:
-            continue
-    raise ValueError(f"Path '{path}' is outside workspace root")
-
-
-def _matching_root(resolved: Path) -> Optional[Path]:
-    """The deepest directory in workspace_dirs() containing `resolved`, or None."""
-    matches = [
-        r for r in (d.resolve() for d in workspace_dirs()) if resolved == r or r in resolved.parents
-    ]
-    return max(matches, key=lambda r: len(r.parts)) if matches else None
-
-
-def _relative_to_root(item: Path, root: Optional[Path]) -> str:
-    """Format `item` relative to `root`, falling back to `str(item)`."""
-    if root is not None:
-        try:
-            return str(item.relative_to(root))
-        except ValueError:
-            pass
-    return str(item)
 
 
 def gitignored(paths: List[Path]) -> Set[Path]:
@@ -141,7 +74,7 @@ def gitignored(paths: List[Path]) -> Set[Path]:
             ["git", "check-ignore", "--stdin", "-z"],
             input="\0".join(str(p) for p in paths).encode("utf-8") + b"\0",
             capture_output=True,
-            cwd=get_workspace_root(),
+            cwd=_workspace.get_workspace_root(),
         )
     except (subprocess.SubprocessError, FileNotFoundError):
         return set()
@@ -149,31 +82,6 @@ def gitignored(paths: List[Path]) -> Set[Path]:
         return set()  # not a repository
     ignored = {name for name in result.stdout.decode("utf-8", "replace").split("\0") if name}
     return {p for p in paths if str(p) in ignored}
-
-
-def generate_diff(original: str, modified: str, filename: str) -> str:
-    """
-    Generate a unified diff between original and modified content.
-
-    Args:
-        original: Original file content
-        modified: Modified file content
-        filename: Name of the file for diff header
-
-    Returns:
-        Unified diff string
-    """
-    original_lines = original.splitlines(keepends=True)
-    modified_lines = modified.splitlines(keepends=True)
-
-    diff = unified_diff(
-        original_lines,
-        modified_lines,
-        fromfile=f"a/{filename}",
-        tofile=f"b/{filename}",
-    )
-
-    return "".join(diff)
 
 
 @dataclass
@@ -249,7 +157,7 @@ def list_directory_tool(
         Dictionary with directory contents
     """
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         if not resolved.exists():
             return {"success": False, "error": f"Directory not found: {path}"}
@@ -266,7 +174,7 @@ def list_directory_tool(
             if (show_hidden or not item.name.startswith("."))
             and not any(fnmatch.fnmatch(item.name, pattern) for pattern in ignore_patterns)
         ]
-        display_root = _matching_root(resolved)
+        display_root = _workspace.matching_root(resolved)
         ignored = gitignored(items) if respect_gitignore else set()
         for item in items:
             if item in ignored:
@@ -275,7 +183,7 @@ def list_directory_tool(
             stat = item.stat()
             entry = FileEntry(
                 name=item.name,
-                path=_relative_to_root(item, display_root),
+                path=_workspace.relative_to_root(item, display_root),
                 is_directory=item.is_dir(),
                 size=stat.st_size if item.is_file() else 0,
                 modified_at=datetime.fromtimestamp(stat.st_mtime).isoformat(),
@@ -421,7 +329,7 @@ def read_file_tool(
         agent attaches the image after the tool results (IMAGE_ATTACHED).
     """
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         if not resolved.exists():
             return {"success": False, "error": f"File not found: {path}"}
@@ -596,7 +504,7 @@ def write_file_tool(
         Dictionary with write status and diff (if applicable)
     """
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         # Check if file exists and generate diff
         diff = None
@@ -606,7 +514,7 @@ def write_file_tool(
         if not is_new:
             try:
                 original = resolved.read_text(encoding=encoding)
-                diff = generate_diff(original, content, resolved.name)
+                diff = _text_edit.generate_diff(original, content, resolved.name)
             except Exception:
                 pass
         if adds_redaction_marker(original, content):
@@ -620,8 +528,8 @@ def write_file_tool(
         # endings; a new one gets the content's.
         text = content
         if not is_new:
-            eol = "\r\n" if b"\r\n" in resolved.read_bytes() else "\n"
-            text = _with_line_endings(content, eol)
+            eol = _text_edit.detect_line_ending(resolved.read_bytes())
+            text = _text_edit.with_line_endings(content, eol)
         resolved.write_bytes(text.encode(encoding))
 
         result = {
@@ -672,8 +580,8 @@ def delete_file_tool(path: str) -> Dict[str, Any]:
     whole tree is left to a shell command the user approves.
     """
     try:
-        resolved = resolve_path(path)
-        if resolved == get_workspace_root().resolve():
+        resolved = _workspace.resolve_path(path)
+        if resolved == _workspace.get_workspace_root().resolve():
             return {"success": False, "error": "Refusing to delete the workspace root"}
         if resolved.is_dir():
             return {
@@ -836,7 +744,7 @@ def glob_tool(
         Dictionary with matching files
     """
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         if not resolved.exists():
             return {"success": False, "error": f"Directory not found: {path}"}
@@ -846,7 +754,7 @@ def glob_tool(
         if candidates is None:
             candidates = _walk_files(resolved, pattern)
 
-        display_root = _matching_root(resolved)
+        display_root = _workspace.matching_root(resolved)
         scored: List[tuple[float, int, str]] = []
         for rel in candidates:
             if not matcher.match(rel):
@@ -858,7 +766,9 @@ def glob_tool(
                 continue
             if not stat_module.S_ISREG(st.st_mode):
                 continue
-            scored.append((st.st_mtime, st.st_size, _relative_to_root(match, display_root)))
+            scored.append(
+                (st.st_mtime, st.st_size, _workspace.relative_to_root(match, display_root))
+            )
 
         # Sort by modification time (newest first)
         scored.sort(key=lambda item: item[0], reverse=True)
@@ -960,7 +870,7 @@ def search_file_content_tool(
     if error:
         return {"success": False, "error": error}
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         if not resolved.exists():
             return {"success": False, "error": f"Path not found: {path}"}
@@ -968,7 +878,7 @@ def search_file_content_tool(
         # The workspace or the added directory the path is in; results are
         # relative to it.
         root = max(
-            (r for r in workspace_dirs() if resolved == r or r in resolved.parents),
+            (r for r in _workspace.workspace_dirs() if resolved == r or r in resolved.parents),
             key=lambda r: len(r.parts),
         )
         scope = resolved.relative_to(root).as_posix()
@@ -1022,107 +932,6 @@ def search_file_content_tool(
 # =============================================================================
 
 
-def _with_line_endings(text: str, eol: str) -> str:
-    return text.replace("\r\n", "\n").replace("\n", eol)
-
-
-def _leading(line: str) -> str:
-    return line[: len(line) - len(line.lstrip(" \t"))]
-
-
-def tolerant_replace(content: str, old_string: str, new_string: str) -> Optional[tuple]:
-    """
-    Replace `old_string` where it matches only up to whitespace: trailing
-    spaces, and indentation off by the same amount on every line (the usual
-    reasons a model's old_string misses). Applies only when exactly one block
-    of whole lines matches; `new_string` is re-indented by the same amount.
-
-    Returns (new content, first line, last line), or None.
-    """
-    eol = "\r\n" if "\r\n" in content else "\n"
-    lines = content.replace("\r\n", "\n").split("\n")
-    wanted = old_string.replace("\r\n", "\n").strip("\n").split("\n")
-    if not any(line.strip() for line in wanted) or len(wanted) > len(lines):
-        return None
-    key = [line.strip() for line in wanted]
-    anchor = next(i for i, line in enumerate(wanted) if line.strip())
-
-    found = []
-    for start in range(len(lines) - len(wanted) + 1):
-        window = lines[start : start + len(wanted)]
-        if [line.strip() for line in window] != key:
-            continue
-        # The same indentation change on every non-blank line
-        shift = len(_leading(window[anchor])) - len(_leading(wanted[anchor]))
-        if all(
-            len(_leading(f)) - len(_leading(w)) == shift
-            for f, w in zip(window, wanted)
-            if w.strip()
-        ):
-            found.append((start, shift, _leading(window[anchor])))
-        if len(found) > 1:
-            return None
-    if len(found) != 1:
-        return None
-
-    start, shift, file_indent = found[0]
-    unit = "\t" if file_indent.startswith("\t") else " "
-    replacement = []
-    for line in new_string.replace("\r\n", "\n").strip("\n").split("\n") if new_string else []:
-        if not line.strip():
-            replacement.append("")
-        elif shift > 0:
-            replacement.append(unit * shift + line)
-        else:
-            cut = min(-shift, len(_leading(line)))
-            replacement.append(line[cut:])
-    new_lines = lines[:start] + replacement + lines[start + len(wanted) :]
-    return eol.join(new_lines), start + 1, start + len(wanted)
-
-
-def _closest_match(content: str, old_string: str, max_lines: int = 20000) -> Dict[str, Any]:
-    """
-    Where the file has text most like `old_string`, so the model can copy the
-    real text instead of guessing again.
-    """
-    from difflib import SequenceMatcher
-
-    lines = content.replace("\r\n", "\n").split("\n")
-    wanted = old_string.replace("\r\n", "\n").strip("\n").split("\n")
-    if not any(line.strip() for line in wanted) or len(lines) > max_lines:
-        return {}
-
-    size = len(wanted)
-    wanted_stripped = [line.strip() for line in wanted]
-    first = wanted_stripped[0]
-    best_ratio, best_start = 0.0, -1
-    for start in range(0, max(1, len(lines) - size + 1)):
-        window = lines[start : start + size]
-        stripped = [line.strip() for line in window]
-        if stripped == wanted_stripped:
-            snippet = "\n".join(window)
-            return {
-                "hint": f"Lines {start + 1}-{start + size} match except for indentation or "
-                "whitespace. Use the exact text below as old_string.",
-                "closest_match": snippet,
-            }
-        # Cheap filter before the expensive comparison
-        if first and size > 1 and SequenceMatcher(None, first, stripped[0]).quick_ratio() < 0.5:
-            continue
-        ratio = SequenceMatcher(None, "\n".join(wanted_stripped), "\n".join(stripped)).ratio()
-        if ratio > best_ratio:
-            best_ratio, best_start = ratio, start
-
-    if best_start < 0 or best_ratio < 0.6:
-        return {}
-    snippet = "\n".join(lines[best_start : best_start + size])
-    return {
-        "hint": f"The most similar text is at lines {best_start + 1}-{best_start + size} "
-        f"({best_ratio:.0%} similar). If that is what you meant, use it as old_string.",
-        "closest_match": snippet,
-    }
-
-
 @register_tool(
     name="replace",
     description="Replace exact text in a file. old_string must match the file exactly, including indentation; include enough context to be unique (or set all_occurrences). The user may be asked to approve.",
@@ -1170,7 +979,7 @@ def replace_tool(
         Dictionary with replacement status and diff
     """
     try:
-        resolved = resolve_path(path)
+        resolved = _workspace.resolve_path(path)
 
         if not resolved.exists():
             return {"success": False, "error": f"File not found: {path}"}
@@ -1184,13 +993,15 @@ def replace_tool(
         # Read as-is: keep the file's line endings (CRLF or LF) unchanged
         content = resolved.read_bytes().decode("utf-8")
         if "\r\n" in content:
-            old_string = _with_line_endings(old_string, "\r\n")
-            new_string = _with_line_endings(new_string, "\r\n")
+            old_string = _text_edit.with_line_endings(old_string, "\r\n")
+            new_string = _text_edit.with_line_endings(new_string, "\r\n")
 
         # Check if old_string exists
         if old_string not in content:
             tolerant = (
-                None if all_occurrences else tolerant_replace(content, old_string, new_string)
+                None
+                if all_occurrences
+                else _text_edit.tolerant_replace(content, old_string, new_string)
             )
             if tolerant is not None:
                 new_content, first, last = tolerant
@@ -1200,7 +1011,7 @@ def replace_tool(
                     "success": True,
                     "path": path,
                     "replacements": 1,
-                    "diff": generate_diff(
+                    "diff": _text_edit.generate_diff(
                         content.replace("\r\n", "\n"),
                         new_content.replace("\r\n", "\n"),
                         resolved.name,
@@ -1214,7 +1025,7 @@ def replace_tool(
                 "error": "old_string not found in file. It must match the file exactly, "
                 "including indentation and whitespace. Read the file again and copy the "
                 "text from it.",
-                **_closest_match(content, old_string),
+                **_text_edit.closest_match(content, old_string),
             }
 
         # Count occurrences
@@ -1234,7 +1045,7 @@ def replace_tool(
             new_content = content.replace(old_string, new_string, 1)
 
         # Generate diff
-        diff = generate_diff(
+        diff = _text_edit.generate_diff(
             content.replace("\r\n", "\n"), new_content.replace("\r\n", "\n"), resolved.name
         )
 
@@ -1258,3 +1069,43 @@ def replace_tool(
     except Exception as e:
         logger.error(f"Error replacing in file: {e}")
         return {"success": False, "error": f"Failed to replace in file: {str(e)}"}
+
+
+# =============================================================================
+# BACKWARD-COMPATIBLE RE-EXPORT PROXY
+# =============================================================================
+
+_FORWARD: Dict[str, types.ModuleType] = {
+    **{name: _workspace for name in _workspace.__all__},
+    **{name: _text_edit for name in _text_edit.__all__},
+}
+
+
+class _FilesystemToolsModule(types.ModuleType):
+    """Forward workspace and text-edit attribute access/mutations to their canonical modules."""
+
+    def __getattr__(self, name: str) -> Any:
+        target = _FORWARD.get(name)
+        if target is not None:
+            return getattr(target, name)
+        raise AttributeError(f"module {self.__name__!r} has no attribute {name!r}")
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        target = _FORWARD.get(name)
+        if target is not None:
+            setattr(target, name, value)
+            return
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        target = _FORWARD.get(name)
+        if target is not None:
+            delattr(target, name)
+            return
+        super().__delattr__(name)
+
+    def __dir__(self) -> List[str]:
+        return sorted(set(super().__dir__()) | set(_FORWARD))
+
+
+sys.modules[__name__].__class__ = _FilesystemToolsModule

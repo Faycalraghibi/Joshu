@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from joshu.core.tool_registry import register_tool
-from joshu.tools.filesystem_tools import get_workspace_root, resolve_path
+from joshu.tools.workspace import get_workspace_root, resolve_path
 
 MAX_LOCATIONS = 50
 MAX_SYMBOLS = 200

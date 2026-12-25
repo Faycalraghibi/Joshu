@@ -11,13 +11,13 @@ from typing import Any, Dict, List, Optional
 
 from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker
 from joshu.core.tool_registry import register_tool
-from joshu.tools.filesystem_tools import (
-    _closest_match,
-    _with_line_endings,
+from joshu.tools.text_edit import (
+    closest_match,
     generate_diff,
-    resolve_path,
     tolerant_replace,
+    with_line_endings,
 )
+from joshu.tools.workspace import resolve_path
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ def apply_edits(content: str, edits: List[Dict[str, Any]]) -> str:
         new = str(edit.get("new_string", ""))
         every = bool(edit.get("all_occurrences", False))
         if crlf:
-            old, new = _with_line_endings(old, "\r\n"), _with_line_endings(new, "\r\n")
+            old, new = with_line_endings(old, "\r\n"), with_line_endings(new, "\r\n")
         if not old:
             raise ValueError(f"edit {number}: old_string is empty")
         if old == new:
@@ -52,7 +52,7 @@ def apply_edits(content: str, edits: List[Dict[str, Any]]) -> str:
                 content = tolerant[0]
                 continue
         if count == 0:
-            hint = _closest_match(content, old).get("hint", "")
+            hint = closest_match(content, old).get("hint", "")
             raise ValueError(
                 f"edit {number}: old_string not found (after the earlier edits). {hint}".strip()
             )
