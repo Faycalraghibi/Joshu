@@ -5,7 +5,6 @@ Provides IDE integration capabilities for Joshu CLI.
 """
 
 from joshu.ide.client import IDEClient, get_current_ide_context, get_ide_client
-from joshu.ide.diff_manager import DiffManager, DiffProposal, get_diff_manager
 from joshu.ide.discovery import (
     IDEServerInfo,
     discover_ide_servers,
@@ -14,7 +13,7 @@ from joshu.ide.discovery import (
 )
 from joshu.ide.schemas import (
     CursorPosition,
-    DiffAction,
+    DiffProposal,
     FileInfo,
     IdeContext,
 )
@@ -23,9 +22,9 @@ from joshu.ide.server import IDEServer, get_ide_server, start_ide_server
 __all__ = [
     # Schemas
     "CursorPosition",
+    "DiffProposal",
     "FileInfo",
     "IdeContext",
-    "DiffAction",
     # Server
     "IDEServer",
     "get_ide_server",
@@ -39,8 +38,4 @@ __all__ = [
     "IDEClient",
     "get_ide_client",
     "get_current_ide_context",
-    # Diff Manager
-    "DiffManager",
-    "DiffProposal",
-    "get_diff_manager",
 ]

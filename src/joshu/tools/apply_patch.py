@@ -27,7 +27,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from joshu.core.secrets import REDACTION_ERROR, adds_redaction_marker
 from joshu.core.tool_registry import register_tool
-from joshu.tools.filesystem_tools import generate_diff, resolve_path
+from joshu.tools.text_edit import generate_diff
+from joshu.tools.workspace import resolve_path
 
 logger = logging.getLogger(__name__)
 

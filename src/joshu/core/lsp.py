@@ -364,11 +364,18 @@ class LSPClient:
 
     # -------------------------------------------------------------- documents
 
-    def _sync_document(self, path: Path, language_id: str) -> Tuple[str, bool]:
+    def _sync_document(
+        self, path: Path, language_id: str, *, reset_published_at: bool = False
+    ) -> Tuple[str, bool]:
         """Tell the server about the file's current content; returns (URI, changed)."""
         uri = _normalize_uri(path_to_uri(path))
         text = path.read_text(encoding="utf-8", errors="replace")
         document = self._documents.get(uri)
+        if document is not None and document.text == text:
+            return uri, False
+        if reset_published_at:
+            with self._cond:
+                self._diagnostics_at.pop(uri, None)
         if document is None:
             self._documents[uri] = _Document(1, text)
             self.notify(
@@ -382,8 +389,7 @@ class LSPClient:
                     }
                 },
             )
-            return uri, True
-        if document.text != text:
+        else:
             document.version += 1
             document.text = text
             self.notify(
@@ -394,8 +400,7 @@ class LSPClient:
                 },
             )
             self.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
-            return uri, True
-        return uri, False
+        return uri, True
 
     def sync(self, path: Path, language_id: str) -> str:
         """Tell the server about the file's current content; returns its URI."""
@@ -406,8 +411,12 @@ class LSPClient:
         self, path: Path, language_id: str, timeout: float = DIAGNOSTICS_TIMEOUT
     ) -> List[Diagnostic]:
         """The server's diagnostics for `path` after syncing its current content."""
+        uri, changed = self._sync_document(
+            path,
+            language_id,
+            reset_published_at=not self._supports_pull_diagnostics,
+        )
         if self._supports_pull_diagnostics:
-            uri, changed = self._sync_document(path, language_id)
             if not changed:
                 with self._cond:
                     if uri in self._diagnostics:
@@ -427,57 +436,29 @@ class LSPClient:
                     self._diagnostics_at[uri] = time.monotonic()
             return self._format_diagnostics(raw)
 
-        uri = _normalize_uri(path_to_uri(path))
-        text = path.read_text(encoding="utf-8", errors="replace")
-        document = self._documents.get(uri)
-        if document is not None and document.text == text:
+        if not changed:
             # Content unchanged: no didChange will be sent, so return cached diagnostics
             # immediately instead of clearing _diagnostics_at and stalling until timeout.
             with self._cond:
                 raw = list(self._diagnostics.get(uri, []))
-        else:
-            with self._cond:
-                self._diagnostics_at.pop(uri, None)
-            if document is None:
-                self._documents[uri] = _Document(1, text)
-                self.notify(
-                    "textDocument/didOpen",
-                    {
-                        "textDocument": {
-                            "uri": uri,
-                            "languageId": language_id,
-                            "version": 1,
-                            "text": text,
-                        }
-                    },
-                )
-            else:
-                document.version += 1
-                document.text = text
-                self.notify(
-                    "textDocument/didChange",
-                    {
-                        "textDocument": {"uri": uri, "version": document.version},
-                        "contentChanges": [{"text": text}],
-                    },
-                )
-                self.notify("textDocument/didSave", {"textDocument": {"uri": uri}})
-            deadline = time.monotonic() + timeout
-            with self._cond:
-                while True:
-                    published = self._diagnostics_at.get(uri)
-                    now = time.monotonic()
-                    if published is not None:
-                        settle_left = DIAGNOSTICS_SETTLE - (now - published)
-                        if settle_left <= 0:
-                            break
-                        wait_for = min(settle_left, deadline - now)
-                    else:
-                        wait_for = deadline - now
-                    if now >= deadline or not self._alive or wait_for <= 0:
+            return self._format_diagnostics(raw)
+
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                published = self._diagnostics_at.get(uri)
+                now = time.monotonic()
+                if published is not None:
+                    settle_left = DIAGNOSTICS_SETTLE - (now - published)
+                    if settle_left <= 0:
                         break
-                    self._cond.wait(wait_for)
-                raw = list(self._diagnostics.get(uri, []))
+                    wait_for = min(settle_left, deadline - now)
+                else:
+                    wait_for = deadline - now
+                if now >= deadline or not self._alive or wait_for <= 0:
+                    break
+                self._cond.wait(wait_for)
+            raw = list(self._diagnostics.get(uri, []))
         return self._format_diagnostics(raw)
 
     @staticmethod

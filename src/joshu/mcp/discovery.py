@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, TypeVar
 
 from joshu.mcp.exceptions import MCPToolExecutionError
 from joshu.mcp.loop import run as run_on_mcp_loop
@@ -31,6 +31,8 @@ from joshu.mcp.security import (
 )
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 _UNRESOLVED_ENV_VAR = re.compile(r"\$\{([^}]+)\}")
 
@@ -172,20 +174,29 @@ class DiscoveredMCPTool:
         }
 
 
+async def _ensure_connected_transport(
+    server_config: MCPServerConfig,
+    registry: MCPServerRegistry,
+    connect_if_needed: bool,
+) -> Optional[Any]:
+    """Connect to a server if requested and return its transport, or None."""
+    if connect_if_needed and not registry.is_connected(server_config.name):
+        try:
+            await registry.connect_server(server_config.name)
+        except Exception as e:
+            logger.error(f"Failed to connect to {server_config.name}: {e}")
+            return None
+
+    return registry.get_transport(server_config.name)
+
+
 async def _discover_server_tools(
     server_config: MCPServerConfig,
     registry: MCPServerRegistry,
     connect_if_needed: bool,
 ) -> List[DiscoveredMCPTool]:
     """Connect (if needed) and discover allowed, valid tools from one MCP server."""
-    if connect_if_needed and not registry.is_connected(server_config.name):
-        try:
-            await registry.connect_server(server_config.name)
-        except Exception as e:
-            logger.error(f"Failed to connect to {server_config.name}: {e}")
-            return []
-
-    transport = registry.get_transport(server_config.name)
+    transport = await _ensure_connected_transport(server_config, registry, connect_if_needed)
     if not transport:
         logger.warning(f"No transport for {server_config.name}")
         return []
@@ -346,6 +357,44 @@ _resource_server_cache: Dict[str, str] = {}
 _prompt_server_cache: Dict[str, str] = {}
 
 
+async def _discover_items(
+    registry: Optional[MCPServerRegistry],
+    connect_if_needed: bool,
+    kind: str,
+    fetch: Callable[[Any], Awaitable[List[T]]],
+    cache: Dict[str, str],
+    cache_key: Callable[[T], str],
+) -> List[T]:
+    """Concurrently discover resources or prompts across all enabled servers."""
+    if registry is None:
+        registry = get_mcp_registry()
+
+    async def _discover_one(server_config: MCPServerConfig) -> List[T]:
+        transport = await _ensure_connected_transport(server_config, registry, connect_if_needed)
+        if not transport:
+            return []
+
+        try:
+            items = await fetch(transport)
+            for item in items:
+                server_name = getattr(item, "server_name", None)
+                if server_name:
+                    cache[cache_key(item)] = server_name
+            logger.info(f"Discovered {len(items)} {kind} from {server_config.name}")
+            return items
+        except Exception as e:
+            logger.error(f"Failed to discover {kind} from {server_config.name}: {e}")
+            return []
+
+    enabled = [s for s in registry.list_servers() if s.enabled]
+    batches = await asyncio.gather(*(_discover_one(s) for s in enabled), return_exceptions=True)
+    discovered: List[T] = []
+    for batch in batches:
+        if isinstance(batch, list):
+            discovered.extend(batch)
+    return discovered
+
+
 async def discover_mcp_resources(
     registry: Optional[MCPServerRegistry] = None,
     connect_if_needed: bool = True,
@@ -360,41 +409,14 @@ async def discover_mcp_resources(
     Returns:
         List of discovered resources.
     """
-    import asyncio
-
-    if registry is None:
-        registry = get_mcp_registry()
-
-    async def _discover_one(server_config: Any) -> List[MCPResourceDefinition]:
-        if connect_if_needed and not registry.is_connected(server_config.name):
-            try:
-                await registry.connect_server(server_config.name)
-            except Exception as e:
-                logger.error(f"Failed to connect to {server_config.name}: {e}")
-                return []
-
-        transport = registry.get_transport(server_config.name)
-        if not transport:
-            return []
-
-        try:
-            server_resources = await transport.list_resources()
-            for res in server_resources:
-                if res.server_name:
-                    _resource_server_cache[res.uri] = res.server_name
-            logger.info(f"Discovered {len(server_resources)} resources from {server_config.name}")
-            return server_resources
-        except Exception as e:
-            logger.error(f"Failed to discover resources from {server_config.name}: {e}")
-            return []
-
-    enabled = [s for s in registry.list_servers() if s.enabled]
-    batches = await asyncio.gather(*(_discover_one(s) for s in enabled), return_exceptions=True)
-    resources: List[MCPResourceDefinition] = []
-    for batch in batches:
-        if isinstance(batch, list):
-            resources.extend(batch)
-    return resources
+    return await _discover_items(
+        registry=registry,
+        connect_if_needed=connect_if_needed,
+        kind="resources",
+        fetch=lambda transport: transport.list_resources(),
+        cache=_resource_server_cache,
+        cache_key=lambda res: res.uri,
+    )
 
 
 async def discover_mcp_prompts(
@@ -411,41 +433,14 @@ async def discover_mcp_prompts(
     Returns:
         List of discovered prompts.
     """
-    import asyncio
-
-    if registry is None:
-        registry = get_mcp_registry()
-
-    async def _discover_one(server_config: Any) -> List[MCPPromptDefinition]:
-        if connect_if_needed and not registry.is_connected(server_config.name):
-            try:
-                await registry.connect_server(server_config.name)
-            except Exception as e:
-                logger.error(f"Failed to connect to {server_config.name}: {e}")
-                return []
-
-        transport = registry.get_transport(server_config.name)
-        if not transport:
-            return []
-
-        try:
-            server_prompts = await transport.list_prompts()
-            for prompt in server_prompts:
-                if prompt.server_name:
-                    _prompt_server_cache[prompt.name] = prompt.server_name
-            logger.info(f"Discovered {len(server_prompts)} prompts from {server_config.name}")
-            return server_prompts
-        except Exception as e:
-            logger.error(f"Failed to discover prompts from {server_config.name}: {e}")
-            return []
-
-    enabled = [s for s in registry.list_servers() if s.enabled]
-    batches = await asyncio.gather(*(_discover_one(s) for s in enabled), return_exceptions=True)
-    prompts: List[MCPPromptDefinition] = []
-    for batch in batches:
-        if isinstance(batch, list):
-            prompts.extend(batch)
-    return prompts
+    return await _discover_items(
+        registry=registry,
+        connect_if_needed=connect_if_needed,
+        kind="prompts",
+        fetch=lambda transport: transport.list_prompts(),
+        cache=_prompt_server_cache,
+        cache_key=lambda prompt: prompt.name,
+    )
 
 
 async def read_mcp_resource(
