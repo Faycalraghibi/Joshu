@@ -19,6 +19,9 @@ from joshu.core.system_prompt import build_subagent_prompt
 
 if TYPE_CHECKING:
     from joshu.core.agent import Agent
+    from joshu.core.agent_types import AgentHost as _AgentMixinBase
+else:
+    _AgentMixinBase = object
 
 logger = logging.getLogger(__name__)
 
@@ -142,15 +145,12 @@ class _SubagentEvents(AgentEvents):
         self.parent.on_tool_end(f"{self.label} › {name}", output, success)
 
 
-class AgentDelegationMixin:
+class AgentDelegationMixin(_AgentMixinBase):
     """Sub-agent spawning, background tasks, git worktree edits, and teammate orchestration."""
 
     if TYPE_CHECKING:
         cost: CostTracker
         team_name: str
-
-        def __getattr__(self, name: str) -> Any:
-            raise AttributeError(name)
 
     def run_subagent(self, name: str, task: str) -> str:
         """
@@ -271,17 +271,87 @@ class AgentDelegationMixin:
         """Messages for this agent from its team (joshu.core.team), taken."""
         return self.team.take(self.team_name) if self.team is not None else []
 
+    def _clone_background_permissions(self) -> PermissionManager:
+        """Clone permissions for a background/teammate editing agent (no interactive approver)."""
+        permissions = PermissionManager(
+            self.permissions.mode,
+            approver=None,
+            sandbox=self.permissions.sandbox,
+            sandboxed_shell=self.permissions.sandboxed_shell,
+            rules=self.permissions.rules,
+        )
+        permissions.reviewer = self.permissions.reviewer  # auto mode still reviews
+        return permissions
+
+    def _run_in_worktree(
+        self,
+        label: str,
+        prompt: str,
+        build_agent: Callable[[Path], "Agent"],
+        *,
+        on_finally: Optional[Callable[["Agent"], None]] = None,
+        on_response: Optional[Callable[[AgentResponse], None]] = None,
+        on_outcome: Optional[Callable[[Any], None]] = None,
+        empty_reply: Optional[str] = None,
+        return_create_error: bool = False,
+    ) -> str:
+        """
+        Run a sub-agent or editing teammate inside a fresh git worktree.
+
+        Handles worktree creation, exception cleanup, usage/cost merging,
+        checkpoint snapshotting before apply, `finish()`, and result formatting.
+        """
+        from joshu.core.worktrees import WorktreeError, create, finish, remove
+
+        try:
+            worktree = create(self.cwd, label)
+        except WorktreeError as e:
+            if return_create_error:
+                return f"Error: {e}"
+            raise
+
+        try:
+            sub_agent = build_agent(worktree.path)
+        except BaseException:
+            remove(worktree, delete_branch=True)
+            raise
+
+        try:
+            response = sub_agent.run(prompt)
+        except BaseException:
+            remove(worktree, delete_branch=True)
+            raise
+        finally:
+            if on_finally is not None:
+                on_finally(sub_agent)
+            self._add_usage(sub_agent.usage)
+            with self._usage_lock:
+                self.cost.merge(sub_agent.cost)
+
+        if on_response is not None:
+            on_response(response)
+
+        def snapshot(paths: List[Path]) -> None:
+            for path in paths:
+                self.checkpoints.snapshot(path)
+
+        try:
+            outcome = finish(worktree, label, before_apply=snapshot)
+        except WorktreeError as e:
+            return f"{response.text}\n\n[Worktree] Error: {e}"
+
+        if on_outcome is not None:
+            on_outcome(outcome)
+
+        body = response.text or empty_reply
+        return "\n\n".join(
+            part for part in (body, f"[Worktree] {outcome.message}", outcome.stat) if part
+        )
+
     def _make_member_agent(self, member: Any, workspace: Optional[Path] = None) -> "Agent":
         """The Agent a teammate runs as (in `workspace` for an editing one)."""
         if member.edit:
-            permissions = PermissionManager(
-                self.permissions.mode,
-                approver=None,
-                sandbox=self.permissions.sandbox,
-                sandboxed_shell=self.permissions.sandboxed_shell,
-                rules=self.permissions.rules,
-            )
-            permissions.reviewer = self.permissions.reviewer
+            permissions = self._clone_background_permissions()
         else:
             permissions = PermissionManager(PermissionMode.PLAN, approver=None)
         agent = self._make_subagent(
@@ -308,32 +378,20 @@ class AgentDelegationMixin:
                 self._add_usage({k: agent.usage.get(k, 0) - before.get(k, 0) for k in agent.usage})
                 with self._usage_lock:
                     self.cost.merge(agent.cost)
-        from joshu.core.worktrees import WorktreeError, create, finish, remove
 
-        worktree = create(self.cwd, member.name)
-        agent = self._make_member_agent(member, workspace=worktree.path)
-        agent.messages += member.history  # its conversation goes on
-        try:
-            response = agent.run(prompt)
-        except BaseException:
-            remove(worktree, delete_branch=True)
-            raise
-        finally:
+        def build_member(workspace: Path) -> "Agent":
+            agent = self._make_member_agent(member, workspace=workspace)
+            agent.messages += member.history  # its conversation goes on
+            return agent
+
+        def save_history(agent: "Agent") -> None:
             member.history = agent.messages[1:]
-            self._add_usage(agent.usage)
-            with self._usage_lock:
-                self.cost.merge(agent.cost)
 
-        def snapshot(paths: List[Path]) -> None:
-            for path in paths:
-                self.checkpoints.snapshot(path)
-
-        try:
-            outcome = finish(worktree, member.name, before_apply=snapshot)
-        except WorktreeError as e:
-            return f"{response.text}\n\n[Worktree] Error: {e}"
-        return "\n\n".join(
-            part for part in (response.text, f"[Worktree] {outcome.message}", outcome.stat) if part
+        return self._run_in_worktree(
+            member.name,
+            prompt,
+            build_member,
+            on_finally=save_history,
         )
 
     def _wait_for_team(self, timeout: int) -> str:
@@ -387,60 +445,34 @@ class AgentDelegationMixin:
         """
         if self.permissions.mode == PermissionMode.PLAN:
             return "Error: plan mode is read-only, so sub-agents can't edit"
-        from joshu.core.worktrees import WorktreeError, create, finish
         from joshu.hooks.dispatcher import dispatch_subagent_stop
 
-        try:
-            worktree = create(self.cwd, description)
-        except WorktreeError as e:
-            return f"Error: {e}"
-        permissions = self.permissions
-        if background:
-            permissions = PermissionManager(
-                self.permissions.mode,
-                approver=None,
-                sandbox=self.permissions.sandbox,
-                sandboxed_shell=self.permissions.sandboxed_shell,
-                rules=self.permissions.rules,
+        permissions = self._clone_background_permissions() if background else self.permissions
+
+        def build_editor(workspace: Path) -> "Agent":
+            return self._make_subagent(
+                permissions,
+                description,
+                max_turns=self.max_turns,
+                workspace=workspace,
+                quiet=background,
             )
-            permissions.reviewer = self.permissions.reviewer  # auto mode still reviews
-        sub_agent = self._make_subagent(
-            permissions,
+
+        def on_outcome(outcome: Any) -> None:
+            if outcome.applied and not background:
+                self._changed_this_request = True
+
+        return self._run_in_worktree(
             description,
-            max_turns=self.max_turns,
-            workspace=worktree.path,
-            quiet=background,
+            prompt,
+            build_editor,
+            on_response=lambda resp: dispatch_subagent_stop(
+                self.session_id, description, resp.text
+            ),
+            on_outcome=on_outcome,
+            empty_reply="(the sub-agent returned no answer)",
+            return_create_error=True,
         )
-        try:
-            response = sub_agent.run(prompt)
-        except BaseException:
-            from joshu.core.worktrees import remove
-
-            remove(worktree, delete_branch=True)
-            raise
-        finally:
-            self._add_usage(sub_agent.usage)
-            with self._usage_lock:
-                self.cost.merge(sub_agent.cost)
-        dispatch_subagent_stop(self.session_id, description, response.text)
-
-        def snapshot(paths: List[Path]) -> None:
-            for path in paths:
-                self.checkpoints.snapshot(path)
-
-        try:
-            outcome = finish(worktree, description, before_apply=snapshot)
-        except WorktreeError as e:
-            return f"{response.text}\n\n[Worktree] Error: {e}"
-        if outcome.applied and not background:
-            self._changed_this_request = True
-        parts = [
-            response.text or "(the sub-agent returned no answer)",
-            f"[Worktree] {outcome.message}",
-        ]
-        if outcome.stat:
-            parts.append(outcome.stat)
-        return "\n\n".join(parts)
 
     def _make_subagent(
         self,

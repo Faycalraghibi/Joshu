@@ -229,6 +229,17 @@ def commit(worktree: Worktree, message: str) -> List[str]:
     return changed
 
 
+def diff_stat(cwd: Path, branch: str, base: Optional[str] = None) -> str:
+    """Return `git diff --stat` between `base` (default: HEAD) and `branch`."""
+    ref = base if base is not None else "HEAD"
+    return _git(cwd, "diff", "--stat", ref, branch).strip()
+
+
+def delete_branch(cwd: Path, branch: str) -> None:
+    """Force-delete a worktree branch, ignoring errors if it is already gone."""
+    _git(cwd, "branch", "-q", "-D", branch, check=False)
+
+
 def finish(
     worktree: Worktree,
     message: str,
@@ -246,7 +257,7 @@ def finish(
         if not outcome.files:
             outcome.message = "The sub-agent changed no files."
             return outcome
-        outcome.stat = _git(worktree.repo, "diff", "--stat", worktree.base, worktree.branch).strip()
+        outcome.stat = diff_stat(worktree.repo, worktree.branch, worktree.base)
         if not apply:
             outcome.branch = worktree.branch
             outcome.message = f"Its changes are on branch {worktree.branch}."
@@ -324,4 +335,4 @@ def remove(worktree: Worktree, delete_branch: bool) -> None:
         shutil.rmtree(worktree.path, ignore_errors=True)
         _git(worktree.repo, "worktree", "prune", check=False)
     if delete_branch:
-        _git(worktree.repo, "branch", "-q", "-D", worktree.branch, check=False)
+        globals()["delete_branch"](worktree.repo, worktree.branch)

@@ -180,7 +180,7 @@ def _spawn(job: Job) -> int:
 
 def run(job_id: str, client: Any = None) -> Job:
     """The job's own process: do the request in the worktree, then record the outcome."""
-    from joshu.core.worktrees import Worktree, commit, remove
+    from joshu.core.worktrees import Worktree, commit, diff_stat, remove
     from joshu.sdk import Session
 
     job = load(job_id)
@@ -208,9 +208,7 @@ def run(job_id: str, client: Any = None) -> Job:
         job.session_id, job.result = result.session_id, result.text
         job.files = commit(worktree, f"Joshu job {job.id}: {' '.join(job.prompt.split())[:60]}")
         if job.files:
-            from joshu.core.worktrees import _git
-
-            job.stat = _git(worktree.repo, "diff", "--stat", worktree.base, worktree.branch).strip()
+            job.stat = diff_stat(worktree.repo, worktree.branch, worktree.base)
         job.status = DONE
     except BaseException as e:  # record why, even for Ctrl+C or a kill
         job.status, job.error = FAILED, f"{type(e).__name__}: {e}"
@@ -276,7 +274,7 @@ def decide(job_id: str, allow: bool) -> Job:
 
 def apply(job_id: str, before_apply: Optional[Callable[[List[Path]], None]] = None) -> Job:
     """Put a finished job's work into the working tree (or say why it stays on its branch)."""
-    from joshu.core.worktrees import Outcome, Worktree, apply_work
+    from joshu.core.worktrees import Outcome, Worktree, apply_work, delete_branch
 
     job = load(job_id)
     if job.status != DONE:
@@ -295,9 +293,7 @@ def apply(job_id: str, before_apply: Optional[Callable[[List[Path]], None]] = No
     outcome = apply_work(worktree, Outcome(files=list(job.files), stat=job.stat), before_apply)
     if not outcome.applied:
         raise JobError(outcome.message)
-    from joshu.core.worktrees import _git
-
-    _git(worktree.repo, "branch", "-q", "-D", job.branch, check=False)
+    delete_branch(worktree.repo, job.branch)
     job.applied = True
     job.save()
     return job

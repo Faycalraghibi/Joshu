@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -104,6 +105,20 @@ from joshu.core.tool_executor import ToolExecutor
 from joshu.core.tool_registry import ToolSpec, load_builtin_tools
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _RequestLoopState:
+    """Mutable per-request counters and flags tracked across turns in `Agent._run()`."""
+
+    tool_calls_before: int
+    max_tokens: int
+    stop_continues: int = 0
+    verify_rounds: int = 0
+    reviewed: bool = False
+    length_continues: int = 0
+    malformed_retries: int = 0
+    told_still_running: bool = False
 
 
 class Agent(
@@ -325,6 +340,7 @@ class Agent(
         self._request_count = 0
         # session_start hooks have run for this session
         self._session_started = False
+        self._session_hooks_id: Optional[str] = None
         # Permission denials per tool in the current request (denial guard)
         self._denials: Dict[str, int] = {}
         self._usage_at_start: Dict[str, int] = {}
@@ -357,9 +373,60 @@ class Agent(
                 self._save()
 
     def _run(self, prompt: str, images: Sequence[Path] = ()) -> AgentResponse:
+        blocked, contexts = self._dispatch_request_hooks(prompt)
+        if blocked is not None:
+            return blocked
+
+        state = self._prepare_request_messages(prompt, images, contexts)
+
+        for turn_number in range(1, self.max_turns + 1):
+            # Checked before each model call: after a tool round, never between
+            # a call and its results
+            limit = self._limit_reached()
+            if limit is not None:
+                self.messages.append({"role": "assistant", "content": limit})
+                return AgentResponse(
+                    text=limit,
+                    metadata={
+                        **self._metadata(turn_number - 1, state.tool_calls_before, "budget"),
+                        "stopped": "budget",
+                    },
+                )
+
+            turn = self._run_model_turn(state)
+
+            if not turn.tool_calls:
+                reply = self._handle_final_reply(prompt, turn, turn_number, state)
+                if reply is not None:
+                    return reply
+                continue
+
+            self._run_tool_calls(turn.tool_calls)
+            if self.persist:
+                # Also mid-request: a crash or a killed process keeps the work so far
+                self._save()
+            stopped = self._check_post_tool_stops(turn, turn_number, state)
+            if stopped is not None:
+                return stopped
+
+        last_text = next(
+            (m.get("content") for m in reversed(self.messages) if m.get("role") == "assistant"),
+            "",
+        )
+        note = f"[Stopped after {self.max_turns} turns without finishing.]"
+        return AgentResponse(
+            text=f"{last_text}\n\n{note}".strip(),
+            metadata={
+                **self._metadata(self.max_turns, state.tool_calls_before, "max_turns"),
+                "stopped": "max_turns",
+            },
+        )
+
+    def _dispatch_request_hooks(self, prompt: str) -> Tuple[Optional[AgentResponse], List[str]]:
+        """Run session_start (once) and before_agent hooks; return a block response if blocked."""
         from joshu.hooks.dispatcher import dispatch_before_agent, dispatch_session_start
 
-        contexts = []
+        contexts: List[str] = []
         if not self._session_started:
             self._session_started = True
             start = dispatch_session_start(
@@ -376,10 +443,15 @@ class Agent(
         hook = dispatch_before_agent(self.session_id, prompt)
         if hook.should_block:
             message = (hook.response.message if hook.response else None) or "Blocked by hook."
-            return AgentResponse(text=message, metadata={"blocked": True})
+            return AgentResponse(text=message, metadata={"blocked": True}), contexts
         if hook.context:
             contexts.append(hook.context)
+        return None, contexts
 
+    def _prepare_request_messages(
+        self, prompt: str, images: Sequence[Path], contexts: List[str]
+    ) -> _RequestLoopState:
+        """Record checkpoints, append the user message with pending notes, and reset loop state."""
         self._request_count += 1
         if not self._initial_title:
             self._initial_title = " ".join(prompt.split())[:100]
@@ -388,6 +460,7 @@ class Agent(
         self._auto_review_cache.clear()
         self.checkpoints.begin(prompt, self._request_count)
         self._shadow_snapshot(prompt)
+
         content = prompt
         notes = list(self._pending_notes)
         self._pending_notes = []
@@ -405,157 +478,138 @@ class Agent(
         if notes:
             content = "\n".join(notes) + "\n\n" + prompt
         self.messages.append({"role": "user", "content": build_user_content(content, images)})
-        tool_calls_before = self.tool_call_count
+
         self._last_call, self._repeats = None, 0
         self._denials = {}
         self._usage_at_start = dict(self.usage)
-        stop_continues = 0
         self._changed_this_request = False
         self._untested_edits = False
         self._ran_after_edit = False
         self._asked_self_check = False
         self.last_verification = None
-        verify_rounds = 0
-        reviewed = False
-        length_continues = 0
-        malformed_retries = 0
-        told_still_running = False
-        max_tokens = self.max_tokens
-
-        for turn_number in range(1, self.max_turns + 1):
-            # Checked before each model call: after a tool round, never between
-            # a call and its results
-            limit = self._limit_reached()
-            if limit is not None:
-                self.messages.append({"role": "assistant", "content": limit})
-                return AgentResponse(
-                    text=limit,
-                    metadata={
-                        **self._metadata(turn_number - 1, tool_calls_before, "budget"),
-                        "stopped": "budget",
-                    },
-                )
-            self._maybe_compact()
-            finished = self._finished_background_tasks() + self._team_messages()
-            if finished:
-                self.messages.append(note_message("\n\n".join(finished)))
-
-            self.events.on_model_start()
-            started = time.monotonic()
-            turn, max_tokens = self._complete(max_tokens)
-            self._trace_event(
-                "model",
-                getattr(self.client, "model", "") or "",
-                time.monotonic() - started,
-                prompt_tokens=int(turn.usage.get("prompt_tokens", 0) or 0),
-                completion_tokens=int(turn.usage.get("completion_tokens", 0) or 0),
-                thinking=self._thinking_now,
-                tool_calls=len(turn.tool_calls),
-                finish_reason=turn.finish_reason,
-            )
-            self._add_cost(turn.usage)
-            self._measure_context(len(self.messages), turn.usage)
-            self.messages.append(turn.to_message_dict())
-            self.events.on_turn_end(turn)
-
-            if (
-                turn.finish_reason == "length"
-                and not turn.tool_calls
-                and length_continues < MAX_LENGTH_CONTINUES
-            ):
-                # Cut off mid-thought (reasoning models spend output tokens on
-                # thinking): this is not an answer. Raise the limit and go on.
-                length_continues += 1
-                logger.info(f"Response cut off at {max_tokens} output tokens; continuing")
-                self.messages.append(note_message(LENGTH_NOTE.format(limit=max_tokens)))
-                max_tokens = min(max_tokens * 2, MAX_OUTPUT_TOKENS)
-                continue
-
-            if not turn.tool_calls:
-                note = (
-                    malformed_reply(
-                        turn.content, self._last_tool_failed(), self._changed_this_request
-                    )
-                    if self.retry_broken_replies
-                    else None
-                )
-                if note is not None and malformed_retries < MAX_MALFORMED_RETRIES:
-                    malformed_retries += 1
-                    logger.info("Final reply looks broken; sending it back")
-                    self.messages.append(note_message(note))
-                    continue
-                reason = self._stop_hook_reason(prompt, turn.content, stop_continues)
-                if reason is not None:
-                    # A stop hook sent the agent back to work
-                    stop_continues += 1
-                    self.messages.append(note_message(f"[Stop hook] {reason}"))
-                    continue
-                if self._untested_edits and verify_rounds < MAX_VERIFY_ROUNDS:
-                    failure = self._verify()
-                    if failure is not None:
-                        verify_rounds += 1
-                        self.messages.append(note_message(failure))
-                        continue
-                running = self.background_running()
-                if running and not told_still_running:
-                    told_still_running = True
-                    self.messages.append(note_message(still_running_note(running)))
-                    continue
-                if (
-                    self.self_review
-                    and self._changed_this_request
-                    and not reviewed
-                    and self.last_verification != "passed"
-                ):
-                    reviewed = True
-                    self.messages.append(note_message(SELF_REVIEW_NOTE))
-                    continue
-                return AgentResponse(
-                    text=turn.content,
-                    metadata=self._metadata(turn_number, tool_calls_before, turn.finish_reason),
-                )
-
-            self._run_tool_calls(turn.tool_calls)
-            if self.persist:
-                # Also mid-request: a crash or a killed process keeps the work so far
-                self._save()
-            if sum(self._denials.values()) >= DENIALS_STOP:
-                note = (
-                    "[Stopped: tool calls kept being denied. Allow them (e.g. /permissions) "
-                    "or rephrase the request.]"
-                )
-                return AgentResponse(
-                    text=f"{turn.content}\n\n{note}".strip(),
-                    metadata={
-                        **self._metadata(turn_number, tool_calls_before, "denied"),
-                        "stopped": "denied",
-                    },
-                )
-            if self._repeats >= LOOP_STOP:
-                note = (
-                    f"[Stopped: the same tool call returned the same result {self._repeats} "
-                    "times in a row.]"
-                )
-                return AgentResponse(
-                    text=f"{turn.content}\n\n{note}".strip(),
-                    metadata={
-                        **self._metadata(turn_number, tool_calls_before, "loop"),
-                        "stopped": "loop",
-                    },
-                )
-
-        last_text = next(
-            (m.get("content") for m in reversed(self.messages) if m.get("role") == "assistant"),
-            "",
+        return _RequestLoopState(
+            tool_calls_before=self.tool_call_count,
+            max_tokens=self.max_tokens,
         )
-        note = f"[Stopped after {self.max_turns} turns without finishing.]"
+
+    def _run_model_turn(self, state: _RequestLoopState) -> AssistantTurn:
+        """Compact context, deliver async updates, invoke the model, and record turn telemetry."""
+        self._maybe_compact()
+        finished = self._finished_background_tasks() + self._team_messages()
+        if finished:
+            self.messages.append(note_message("\n\n".join(finished)))
+
+        self.events.on_model_start()
+        started = time.monotonic()
+        turn, state.max_tokens = self._complete(state.max_tokens)
+        self._trace_event(
+            "model",
+            getattr(self.client, "model", "") or "",
+            time.monotonic() - started,
+            prompt_tokens=int(turn.usage.get("prompt_tokens", 0) or 0),
+            completion_tokens=int(turn.usage.get("completion_tokens", 0) or 0),
+            thinking=self._thinking_now,
+            tool_calls=len(turn.tool_calls),
+            finish_reason=turn.finish_reason,
+        )
+        self._add_cost(turn.usage)
+        self._measure_context(len(self.messages), turn.usage)
+        self.messages.append(turn.to_message_dict())
+        self.events.on_turn_end(turn)
+        return turn
+
+    def _handle_final_reply(
+        self,
+        prompt: str,
+        turn: AssistantTurn,
+        turn_number: int,
+        state: _RequestLoopState,
+    ) -> Optional[AgentResponse]:
+        """Validate a tool-less assistant reply; return an `AgentResponse` or None to continue."""
+        if turn.finish_reason == "length" and state.length_continues < MAX_LENGTH_CONTINUES:
+            # Cut off mid-thought (reasoning models spend output tokens on
+            # thinking): this is not an answer. Raise the limit and go on.
+            state.length_continues += 1
+            logger.info(f"Response cut off at {state.max_tokens} output tokens; continuing")
+            self.messages.append(note_message(LENGTH_NOTE.format(limit=state.max_tokens)))
+            state.max_tokens = min(state.max_tokens * 2, MAX_OUTPUT_TOKENS)
+            return None
+
+        note = (
+            malformed_reply(turn.content, self._last_tool_failed(), self._changed_this_request)
+            if self.retry_broken_replies
+            else None
+        )
+        if note is not None and state.malformed_retries < MAX_MALFORMED_RETRIES:
+            state.malformed_retries += 1
+            logger.info("Final reply looks broken; sending it back")
+            self.messages.append(note_message(note))
+            return None
+
+        reason = self._stop_hook_reason(prompt, turn.content, state.stop_continues)
+        if reason is not None:
+            # A stop hook sent the agent back to work
+            state.stop_continues += 1
+            self.messages.append(note_message(f"[Stop hook] {reason}"))
+            return None
+
+        if self._untested_edits and state.verify_rounds < MAX_VERIFY_ROUNDS:
+            failure = self._verify()
+            if failure is not None:
+                state.verify_rounds += 1
+                self.messages.append(note_message(failure))
+                return None
+
+        running = self.background_running()
+        if running and not state.told_still_running:
+            state.told_still_running = True
+            self.messages.append(note_message(still_running_note(running)))
+            return None
+
+        if (
+            self.self_review
+            and self._changed_this_request
+            and not state.reviewed
+            and self.last_verification != "passed"
+        ):
+            state.reviewed = True
+            self.messages.append(note_message(SELF_REVIEW_NOTE))
+            return None
+
         return AgentResponse(
-            text=f"{last_text}\n\n{note}".strip(),
-            metadata={
-                **self._metadata(self.max_turns, tool_calls_before, "max_turns"),
-                "stopped": "max_turns",
-            },
+            text=turn.content,
+            metadata=self._metadata(turn_number, state.tool_calls_before, turn.finish_reason),
         )
+
+    def _check_post_tool_stops(
+        self, turn: AssistantTurn, turn_number: int, state: _RequestLoopState
+    ) -> Optional[AgentResponse]:
+        """Stop the loop early if tool denials or repeated identical calls hit their guard limits."""
+        if sum(self._denials.values()) >= DENIALS_STOP:
+            note = (
+                "[Stopped: tool calls kept being denied. Allow them (e.g. /permissions) "
+                "or rephrase the request.]"
+            )
+            return AgentResponse(
+                text=f"{turn.content}\n\n{note}".strip(),
+                metadata={
+                    **self._metadata(turn_number, state.tool_calls_before, "denied"),
+                    "stopped": "denied",
+                },
+            )
+        if self._repeats >= LOOP_STOP:
+            note = (
+                f"[Stopped: the same tool call returned the same result {self._repeats} "
+                "times in a row.]"
+            )
+            return AgentResponse(
+                text=f"{turn.content}\n\n{note}".strip(),
+                metadata={
+                    **self._metadata(turn_number, state.tool_calls_before, "loop"),
+                    "stopped": "loop",
+                },
+            )
+        return None
 
     def _shadow_repo(self) -> Any:
         """The project's snapshot repository, or None (off, a sub-agent, not a git repo)."""
