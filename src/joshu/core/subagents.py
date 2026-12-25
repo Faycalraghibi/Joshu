@@ -47,11 +47,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from joshu.core.frontmatter import parse_frontmatter
+
 logger = logging.getLogger(__name__)
 
 AGENTS_SUBDIR = Path(".joshu") / "agents"
 _NAME_PATTERN = re.compile(r"^[A-Za-z][A-Za-z0-9_-]*$")
-_FRONT_MATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?", re.S)
 # Model names in joshu.agents definitions that mean "use the main agent's model"
 _INHERIT_MODELS = {"", "inherit", "default"}
 # permission_mode values, Claude Code's included
@@ -110,7 +111,7 @@ class SubagentSpec:
     @property
     def source(self) -> str:
         """ "user" (~/.joshu/agents), "project" (.joshu/agents) or "plugin"."""
-        from joshu.core.sessions import joshu_home
+        from joshu.core.paths import joshu_home
 
         if self.path is None:
             return "plugin"
@@ -135,8 +136,8 @@ class SubagentSpec:
 def agent_dirs(cwd: Optional[Path] = None) -> List[Path]:
     """Directories searched for sub-agent definitions, lowest priority first."""
     from joshu.core.claude_compat import claude_project_files
+    from joshu.core.paths import joshu_home
     from joshu.core.plugins import plugin_dirs
-    from joshu.core.sessions import joshu_home
 
     cwd = cwd or Path.cwd()
     claude = [cwd / ".claude" / "agents"] if claude_project_files() else []
@@ -174,11 +175,7 @@ def _load_markdown(path: Path) -> Optional[SubagentSpec]:
         logger.warning(f"Could not read agent {path}: {e}")
         return None
 
-    fields: Dict[str, Any] = {}
-    match = _FRONT_MATTER.match(text)
-    if match:
-        fields = _front_matter(match.group(1))
-        text = text[match.end() :]
+    fields, text = parse_frontmatter(text)
 
     name = str(fields.get("name") or path.stem)
     if not _NAME_PATTERN.match(name):
@@ -242,24 +239,6 @@ def _names(value: Any) -> List[str]:
     if isinstance(value, (list, tuple)):
         return [str(v).strip() for v in value if str(v).strip()]
     return [t for t in re.split(r"[,\s]+", str(value)) if t.strip()]
-
-
-def _front_matter(block: str) -> Dict[str, Any]:
-    """YAML front matter; simple `key: value` lines when it isn't valid YAML."""
-    import yaml
-
-    try:
-        data = yaml.safe_load(block)
-        if isinstance(data, dict):
-            return {str(k): v for k, v in data.items()}
-    except yaml.YAMLError:
-        pass
-    fields: Dict[str, Any] = {}
-    for line in block.splitlines():
-        key, sep, value = line.partition(":")
-        if sep:
-            fields[key.strip()] = value.split(" #")[0].strip().strip("\"'")
-    return fields
 
 
 def _load_definitions(path: Path) -> List[SubagentSpec]:

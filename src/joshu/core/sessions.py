@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
+from joshu.core.fs_atomic import atomic_write_json
 from joshu.core.images import message_text
 from joshu.core.paths import joshu_home  # noqa: F401  (re-exported)
 
@@ -97,12 +98,8 @@ def save_session(agent: "Agent") -> Path:
         },
     }
 
-    directory = sessions_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{agent.session_id}.json"
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(path)
+    path = sessions_dir() / f"{agent.session_id}.json"
+    atomic_write_json(path, data, indent=1)
     return path
 
 

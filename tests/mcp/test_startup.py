@@ -19,7 +19,7 @@ def fresh_loader():
 
 def test_disabled_mcp_loads_nothing():
     get_config_manager().set("mcp_enabled", False)
-    with patch("joshu.ui.cli_handlers.mcp_handler.load_mcp_servers_from_config") as load:
+    with patch("joshu.mcp.config_loader.load_mcp_servers_from_config") as load:
         assert startup.load_mcp_tools() == 0
     load.assert_not_called()
 
@@ -28,7 +28,7 @@ def test_enabled_mcp_registers_tools_once_and_reports():
     get_config_manager().set("mcp_enabled", True)
     lines = []
     with (
-        patch("joshu.ui.cli_handlers.mcp_handler.load_mcp_servers_from_config") as load,
+        patch("joshu.mcp.config_loader.load_mcp_servers_from_config") as load,
         patch("joshu.mcp.discovery.register_mcp_tools_with_joshu", new=AsyncMock(return_value=3)),
     ):
         assert startup.load_mcp_tools(report=lines.append) == 3
@@ -41,7 +41,7 @@ def test_enabled_mcp_registers_tools_once_and_reports():
 def test_discovery_failure_does_not_break_startup():
     get_config_manager().set("mcp_enabled", True)
     with (
-        patch("joshu.ui.cli_handlers.mcp_handler.load_mcp_servers_from_config"),
+        patch("joshu.mcp.config_loader.load_mcp_servers_from_config"),
         patch(
             "joshu.mcp.discovery.register_mcp_tools_with_joshu",
             new=AsyncMock(side_effect=RuntimeError("server crashed")),

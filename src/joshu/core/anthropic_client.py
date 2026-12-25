@@ -28,6 +28,17 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
+from joshu.core.http_transport import MAX_BACKOFF as MAX_BACKOFF
+from joshu.core.http_transport import MAX_RETRY_AFTER as MAX_RETRY_AFTER
+from joshu.core.http_transport import (
+    build_httpx_client,
+    describe_error,
+    http_error,
+    ignore_text,
+    retry_delay,
+    send_with_retries,
+    text_of,
+)
 from joshu.core.llm_client import (
     DEFAULT_REQUEST_RETRIES,
     DEFAULT_REQUEST_TIMEOUT,
@@ -46,8 +57,6 @@ EPHEMERAL = {"type": "ephemeral"}
 # 529 is Anthropic's "overloaded"
 UNAVAILABLE_STATUS = FAILOVER_STATUS | {529}
 RETRY_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
-MAX_BACKOFF = 8.0
-MAX_RETRY_AFTER = 30.0
 
 # Extended thinking needs a budget of at least 1,024 tokens below max_tokens
 MIN_THINKING_BUDGET = 1024
@@ -81,10 +90,10 @@ UNAVAILABLE_ERRORS = {"overloaded_error", "api_error", "rate_limit_error", "time
 THINKING_TYPES = ("thinking", "redacted_thinking")
 
 _sleep: Callable[[float], None] = time.sleep
-
-
-def _ignore(_text: str) -> None:
-    pass
+_ignore = ignore_text
+_retry_delay = retry_delay
+_describe = describe_error
+_text_of = text_of
 
 
 class AnthropicChatClient:
@@ -117,17 +126,18 @@ class AnthropicChatClient:
         self.max_retries = max(0, max_retries)
         # Context size of the model, when known (named models can set it)
         self.context_window: Optional[int] = None
-        # Short connect timeout so an unreachable endpoint fails over fast; the
-        # read timeout applies to each streamed chunk, not the whole answer
-        options: Dict[str, Any] = {"timeout": httpx.Timeout(timeout, connect=10.0)}
-        if transport is not None:
-            options["transport"] = transport
-        else:
-            from joshu.core.llm_client import warm_ssl_context
-
-            options["verify"] = warm_ssl_context()
         # One client for the session: connections (and their TLS handshakes) are reused
-        self._http = httpx.Client(**options)
+        self._http = build_httpx_client(timeout, transport=transport)
+
+    def close(self) -> None:
+        """Close the underlying HTTP client safely."""
+        http = getattr(self, "_http", None)
+        close_fn = getattr(http, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except Exception:
+                pass
 
     @property
     def endpoint(self) -> str:
@@ -241,57 +251,27 @@ class AnthropicChatClient:
         on_reasoning: Optional[Callable[[str], None]],
         timeout: Optional[float],
     ) -> AssistantTurn:
-        options: Dict[str, Any] = {}
-        if timeout is not None:  # passing None would switch the timeout off
-            options["timeout"] = httpx.Timeout(timeout, connect=10.0)
-        attempt = 0
-        while True:
-            streaming = False
-            try:
-                with self._http.stream(
-                    "POST", self.endpoint, headers=self._headers(), json=payload, **options
-                ) as response:
-                    if response.status_code >= 400:
-                        response.read()
-                        error = self._http_error(response)
-                        if response.status_code in RETRY_STATUS and attempt < self.max_retries:
-                            _sleep(_retry_delay(response, attempt))
-                            attempt += 1
-                            continue
-                        raise error
-                    streaming = True
-                    return self._read_events(response, on_text, on_reasoning)
-            except LLMError:
-                raise
-            except httpx.TransportError as e:
-                if not streaming and attempt < self.max_retries:
-                    _sleep(_retry_delay(None, attempt))
-                    attempt += 1
-                    continue
-                raise LLMError(
-                    f"{self.model} at {self.base_url} request failed: {_describe(e)}",
-                    unreachable=True,
-                ) from e
+        return send_with_retries(
+            self._http,
+            endpoint=self.endpoint,
+            headers=self._headers,
+            payload=payload,
+            read_events=lambda response: self._read_events(response, on_text, on_reasoning),
+            model=self.model,
+            base_url=self.base_url,
+            retry_status=RETRY_STATUS,
+            unavailable_status=UNAVAILABLE_STATUS,
+            max_retries=self.max_retries,
+            timeout=timeout,
+            sleep_fn=_sleep,
+        )
 
     def _http_error(self, response: httpx.Response) -> LLMError:
-        status = response.status_code
-        message = ""
-        try:
-            body = response.json()
-            if isinstance(body, dict):
-                inner = body.get("error")
-                message = str(inner.get("message") if isinstance(inner, dict) else inner or "")
-        except ValueError:
-            message = response.text
-        message = " ".join(message.split())
-        if len(message) > 300:
-            message = message[:297] + "..."
-        label = {401: "unauthorized (check the API key)", 429: "rate limited"}.get(status, "")
-        head = f"HTTP {status}" + (f" {label}" if label else "")
-        detail = f"{head}: {message}" if message else head
-        return LLMError(
-            f"{self.model} at {self.base_url} request failed: {detail}",
-            unavailable=status in UNAVAILABLE_STATUS,
+        return http_error(
+            response,
+            model=self.model,
+            base_url=self.base_url,
+            unavailable_status=UNAVAILABLE_STATUS,
         )
 
     # ------------------------------------------------------------- streaming
@@ -405,21 +385,6 @@ class AnthropicChatClient:
 # ------------------------------------------------------------------ helpers
 
 
-def _retry_delay(response: Optional[httpx.Response], attempt: int) -> float:
-    """Retry-After when the server sends one, else exponential backoff."""
-    if response is not None:
-        try:
-            return min(float(response.headers["retry-after"]), MAX_RETRY_AFTER)
-        except (KeyError, ValueError):
-            pass
-    return min(0.5 * (2**attempt), MAX_BACKOFF)
-
-
-def _describe(error: Exception) -> str:
-    text = str(error)
-    return f"{type(error).__name__}: {text}" if text else type(error).__name__
-
-
 def _new_block(block: Dict[str, Any]) -> Dict[str, Any]:
     kind = block.get("type")
     if kind == "tool_use":
@@ -469,18 +434,6 @@ def _usage_dict(usage: Dict[str, int]) -> Dict[str, int]:
 
 
 # ------------------------------------------------------------- translation
-
-
-def _text_of(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            str(part.get("text") or "")
-            for part in content
-            if isinstance(part, dict) and part.get("type") == "text"
-        ).strip()
-    return ""
 
 
 def _image_block(url: str) -> Dict[str, Any]:

@@ -33,6 +33,8 @@ from typing import Dict, List, Optional
 
 import yaml
 
+from joshu.core.frontmatter import parse_frontmatter
+
 logger = logging.getLogger(__name__)
 
 INDEX_FILE = "MEMORY.md"
@@ -41,7 +43,6 @@ SCOPES = ("project", "user")
 MAX_INDEX_LINES = 150
 MAX_CONTENT_CHARS = 8_000
 _NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
-_FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*\n?(.*)\Z", re.DOTALL)
 
 
 class MemoryInputError(Exception):
@@ -217,15 +218,7 @@ def _parse(path: Path, scope: str) -> Optional[Memory]:
         text = path.read_text(encoding="utf-8")
     except OSError:
         return None
-    match = _FRONTMATTER.match(text)
-    meta = {}
-    body = text
-    if match:
-        try:
-            meta = yaml.safe_load(match.group(1)) or {}
-        except yaml.YAMLError:
-            meta = {}
-        body = match.group(2)
+    meta, body = parse_frontmatter(text)
     return Memory(
         name=path.stem,
         description=" ".join(str(meta.get("description") or "").split()) or path.stem,

@@ -16,7 +16,7 @@ SERVER = Path(__file__).with_name("fake_mcp_server.py")
 def test_new_plugin_servers_start_now(tmp_path, monkeypatch):
     monkeypatch.setenv("JOSHU_HOME", str(tmp_path / "home"))
     # Only the plugin's server: not the repository's config/mcp.json
-    monkeypatch.setattr("joshu.ui.cli_handlers.mcp_handler._load_from_mcp_json", lambda r: 0)
+    monkeypatch.setattr("joshu.mcp.config_loader._load_from_mcp_json", lambda r: 0)
     get_config_manager().set("mcp_enabled", True)
     plugin = tmp_path / "with-mcp"
     plugin.mkdir()

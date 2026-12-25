@@ -43,6 +43,8 @@ from typing import Any, Dict, List, Optional
 
 import yaml
 
+from joshu.core.fs_atomic import ignore_unsafe_entries, is_within_dir
+
 MANIFEST = "joshu-plugin.yaml"
 CLAUDE_MANIFEST = Path(".claude-plugin") / "plugin.json"
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
@@ -118,7 +120,7 @@ def _inside(directory: Path, relative: str) -> Optional[Path]:
     """`relative` under the plugin's directory, or None when it points outside it."""
     base = directory.resolve()
     path = (base / relative).resolve()
-    return path if path == base or base in path.parents else None
+    return path if is_within_dir(path, base) else None
 
 
 def _read_claude_plugin(directory: Path) -> Dict[str, Any]:
@@ -271,7 +273,11 @@ def fetch(source: str, into: Path) -> Path:
         path = Path(source).expanduser()
         if not path.is_dir():
             raise PluginError(f"Not a directory or git URL: {source}")
-        shutil.copytree(path, into, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+        shutil.copytree(
+            path,
+            into,
+            ignore=ignore_unsafe_entries(path, ignore_names=(".git", "__pycache__")),
+        )
     return into
 
 
@@ -299,7 +305,7 @@ def install(source: str, force: bool = False, prepared: Optional[tuple] = None) 
                 )
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(plugin.path, target, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(plugin.path, target, ignore=ignore_unsafe_entries(plugin.path))
         canonical = _marketplace_name(source)
         if canonical is not None:
             resolved = canonical  # name@marketplace, so update fetches the marketplace again
@@ -400,7 +406,7 @@ def add_marketplace(source: str) -> Marketplace:
         if target.exists():
             shutil.rmtree(target)
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(fetched, target, ignore=shutil.ignore_patterns(".git"))
+        shutil.copytree(fetched, target, ignore=ignore_unsafe_entries(fetched))
         recorded = source if is_git_source(source) else str(Path(source).expanduser().resolve())
         (target / SOURCE_FILE).write_text(json.dumps({"source": recorded}), encoding="utf-8")
     finally:
@@ -489,7 +495,7 @@ def _from_marketplace(source: str) -> Optional[str]:
     if is_git_source(where):
         return github_url(where) or where
     directory = (market.path / where).resolve()
-    if not directory.is_relative_to(market.path.resolve()) or not directory.is_dir():
+    if not is_within_dir(directory, market.path) or not directory.is_dir():
         raise PluginError(
             f"{name}@{market_name}: source {where!r} isn't a directory of the marketplace"
         )

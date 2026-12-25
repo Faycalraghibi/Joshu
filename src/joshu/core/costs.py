@@ -18,7 +18,6 @@ silently counting it as free.
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -143,11 +142,9 @@ BUILTIN_PRICES.update(
 def _normalize(model: str) -> str:
     """claude-sonnet-4-5 from anthropic/claude-sonnet-4.5, us.anthropic.claude-...,
     claude-...@20250929 or claude-...-20250929."""
-    name = model.strip().lower().rsplit("/", 1)[-1]
-    name = re.sub(r"^(?:[a-z]+\.)?anthropic\.", "", name)
-    name = name.split("@", 1)[0].replace(".", "-")
-    name = re.sub(r"-v\d+(?::\d+)?$", "", name)  # Bedrock's -v1:0
-    return re.sub(r"-(?:\d{8}|latest)$", "", name)
+    from joshu.core.model_catalog import normalize_model_id
+
+    return normalize_model_id(model)
 
 
 def price_for(model: str, pricing: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:

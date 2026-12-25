@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
+from joshu.core.fs_atomic import ignore_unsafe_entries, is_within_dir
 from joshu.core.skills import SKILL_FILE, Skill, load_skill
 
 logger = logging.getLogger(__name__)
@@ -162,25 +163,7 @@ def skills_destination(global_: bool, cwd: Optional[Path] = None) -> Path:
 
 def _ignore_unsafe_entries(root: Path) -> Callable[[str, List[str]], List[str]]:
     """Skip .git and any symlink or junction whose target lies outside `root`."""
-    resolved_root = root.resolve()
-
-    def _ignore(directory: str, names: List[str]) -> List[str]:
-        skipped: List[str] = []
-        dir_path = Path(directory)
-        for name in names:
-            if name == ".git":
-                skipped.append(name)
-                continue
-            entry = dir_path / name
-            is_link = entry.is_symlink() or (hasattr(entry, "is_junction") and entry.is_junction())
-            if is_link:
-                try:
-                    entry.resolve(strict=False).relative_to(resolved_root)
-                except (OSError, ValueError):
-                    skipped.append(name)
-        return skipped
-
-    return _ignore
+    return ignore_unsafe_entries(root)
 
 
 def install_skills(
@@ -242,8 +225,9 @@ def remove_skill(name: str, global_: bool = False, cwd: Optional[Path] = None) -
     """Delete an installed skill's directory; returns it."""
     if not re.match(r"^[\w.-]+$", name) or name in (".", ".."):
         raise SkillInstallError(f"Not a skill name: {name}")
-    target = skills_destination(global_, cwd) / name
-    if not (target / SKILL_FILE).is_file():
+    root = skills_destination(global_, cwd)
+    target = root / name
+    if not is_within_dir(target, root) or not (target / SKILL_FILE).is_file():
         raise SkillInstallError(f"No installed skill '{name}' in {target.parent}")
     shutil.rmtree(target)
     return target
