@@ -237,12 +237,3 @@ class ToolExecutor:
                 "tool_call_id": tool_call.get("id"),
                 "tool_name": tool_call.get("function", {}).get("name", "unknown"),
             }
-
-
-# Global executor instance
-_executor = ToolExecutor()
-
-
-def get_tool_executor() -> ToolExecutor:
-    """Get the global tool executor instance."""
-    return _executor

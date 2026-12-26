@@ -305,13 +305,18 @@ class Task:
         session = ChatSession(session_config, session_id=data["session_state"]["session_id"])
 
         # Restore history
-        from joshu.core.chat_session import ChatMessage
+        from joshu.core.chat_session import ChatMessage, MessageRole
 
         for msg_data in data["session_state"]["history"]:
             # Reconstruct message from dict
+            raw_role = msg_data["role"]
+            role = raw_role if isinstance(raw_role, MessageRole) else MessageRole(raw_role)
             msg = ChatMessage(
-                role=msg_data["role"],
-                content=msg_data["content"],
+                role=role,
+                content=msg_data.get("content", ""),
+                name=msg_data.get("name"),
+                tool_call_id=msg_data.get("tool_call_id"),
+                tool_calls=msg_data.get("tool_calls", []),
             )
             session.history.add(msg)
 

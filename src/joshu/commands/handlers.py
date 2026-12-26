@@ -83,6 +83,8 @@ class RestoreToolCallData:
 
 def perform_init(
     project_dir: Path,
+    does_agents_md_exist: Optional[bool] = None,
+    *,
     does_gemini_md_exist: Optional[bool] = None,
 ) -> CommandActionReturn:
     """
@@ -93,20 +95,24 @@ def perform_init(
 
     Args:
         project_dir: Project directory path
-        does_gemini_md_exist: Override for existence check
+        does_agents_md_exist: Override for AGENTS.md existence check
+        does_gemini_md_exist: Deprecated alias for does_agents_md_exist
 
     Returns:
         CommandActionReturn with appropriate action
     """
     # Check if AGENTS.md exists
-    gemini_path = project_dir / PROJECT_DESCRIPTOR
-    exists = does_gemini_md_exist if does_gemini_md_exist is not None else gemini_path.exists()
+    agents_md_path = project_dir / PROJECT_DESCRIPTOR
+    exists_override = (
+        does_agents_md_exist if does_agents_md_exist is not None else does_gemini_md_exist
+    )
+    exists = exists_override if exists_override is not None else agents_md_path.exists()
 
     if exists:
         logger.debug(f"{PROJECT_DESCRIPTOR} already exists in {project_dir}")
         return NoOpActionReturn(
             reason=f"{PROJECT_DESCRIPTOR} already exists",
-            metadata={"path": str(gemini_path)},
+            metadata={"path": str(agents_md_path)},
         )
 
     # Generate prompt for AI to create AGENTS.md
@@ -119,7 +125,7 @@ def perform_init(
         include_context=True,
         metadata={
             "project_dir": str(project_dir),
-            "target_file": str(gemini_path),
+            "target_file": str(agents_md_path),
         },
     )
 
