@@ -13,7 +13,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Tuple
 
 from joshu.core.fs_atomic import atomic_write_json
 from joshu.core.images import message_text
@@ -124,33 +124,61 @@ def load_session(session_id: str) -> Dict[str, Any]:
     return _read(matches[0])
 
 
-def list_sessions(cwd: Optional[Path] = None, limit: int = 20) -> List[SessionInfo]:
-    """Saved sessions, most recently updated first; only those for `cwd` if given."""
+def _safe_mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _session_info(data: Dict[str, Any]) -> SessionInfo:
+    return SessionInfo(
+        id=data["id"],
+        title=data.get("title", ""),
+        cwd=data.get("cwd", ""),
+        model=data.get("model", ""),
+        created_at=data.get("created_at", ""),
+        updated_at=data.get("updated_at", ""),
+        message_count=len(data.get("messages", [])),
+    )
+
+
+def _iter_session_records(
+    cwd: Optional[Path] = None,
+) -> Iterator[Tuple[SessionInfo, Dict[str, Any]]]:
+    """Yield `(SessionInfo, raw_data)` ordered by file mtime descending.
+
+    Sorting candidate paths by `st_mtime` before reading/parsing lets callers
+    with a `limit` stop early without opening older session files, and lets
+    `search_sessions` / `recent_prompts` read each file only once.
+    """
     directory = sessions_dir()
     if not directory.is_dir():
-        return []
+        return
 
-    infos = []
-    for path in directory.glob("*.json"):
+    target_cwd = Path(cwd) if cwd is not None else None
+    candidates = sorted(directory.glob("*.json"), key=_safe_mtime, reverse=True)
+    for path in candidates:
         try:
             data = _read(path)
         except SessionError:
             continue
-        if cwd is not None and Path(data.get("cwd", "")) != Path(cwd):
+        if target_cwd is not None and Path(data.get("cwd", "")) != target_cwd:
             continue
-        infos.append(
-            SessionInfo(
-                id=data["id"],
-                title=data.get("title", ""),
-                cwd=data.get("cwd", ""),
-                model=data.get("model", ""),
-                created_at=data.get("created_at", ""),
-                updated_at=data.get("updated_at", ""),
-                message_count=len(data.get("messages", [])),
-            )
-        )
+        yield _session_info(data), data
+
+
+def list_sessions(cwd: Optional[Path] = None, limit: int = 20) -> List[SessionInfo]:
+    """Saved sessions, most recently updated first; only those for `cwd` if given."""
+    if limit <= 0:
+        return []
+    infos: List[SessionInfo] = []
+    for info, _ in _iter_session_records(cwd):
+        infos.append(info)
+        if len(infos) >= limit:
+            break
     infos.sort(key=lambda info: info.updated_at, reverse=True)
-    return infos[:limit]
+    return infos
 
 
 @dataclass
@@ -171,14 +199,11 @@ def search_sessions(query: str, cwd: Optional[Path] = None, limit: int = 20) -> 
     (case-insensitive), most recently updated first; only those for `cwd` if given.
     """
     words = [w.lower() for w in query.split()]
-    if not words:
+    if not words or limit <= 0:
         return []
     found: List[SessionMatch] = []
-    for info in list_sessions(cwd, limit=100_000):
-        try:
-            messages = load_session(info.id)["messages"]
-        except SessionError:
-            continue
+    for info, data in _iter_session_records(cwd):
+        messages = data.get("messages", [])
         texts = [info.title] + [
             message_text(m.get("content"))
             for m in messages
@@ -191,6 +216,7 @@ def search_sessions(query: str, cwd: Optional[Path] = None, limit: int = 20) -> 
         found.append(SessionMatch(info, _snippet(texts, lowered, words[0]), hits))
         if len(found) >= limit:
             break
+    found.sort(key=lambda match: match.info.updated_at, reverse=True)
     return found
 
 
@@ -234,14 +260,15 @@ def recent_prompts(cwd: Optional[Path] = None, limit: int = 20) -> List[Tuple[st
     Notes the agent added to a request (e.g. after an undo) and compaction
     summaries are left out.
     """
+    if limit <= 0:
+        return []
     from joshu.core.compaction import SUMMARY_PREFIX
 
     prompts: List[Tuple[str, str]] = []
-    for info in list_sessions(cwd, limit=100):
-        try:
-            messages = load_session(info.id)["messages"]
-        except SessionError:
-            continue
+    scanned_sessions = 0
+    for info, data in _iter_session_records(cwd):
+        scanned_sessions += 1
+        messages = data.get("messages", [])
         for message in reversed(messages):
             text = message_text(message.get("content"))
             if message.get("role") != "user" or not text or text.startswith(SUMMARY_PREFIX):
@@ -251,6 +278,8 @@ def recent_prompts(cwd: Optional[Path] = None, limit: int = 20) -> List[Tuple[st
             prompts.append((info.id, text))
             if len(prompts) >= limit:
                 return list(reversed(prompts))
+        if scanned_sessions >= 100:
+            break
     return list(reversed(prompts))
 
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
+
+from joshu.core.fs_atomic import atomic_write_json
 
 from .base import QueryFilter, StorageBackend, StorageEntry
 
@@ -51,27 +52,17 @@ class JsonFileStorage(StorageBackend):
     def _save_entries(self) -> bool:
         """Save entries to JSON file."""
         try:
-            # Ensure directory exists
-            self.storage_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Write to temporary file first, then rename (atomic write)
-            temp_path = self.storage_path.with_suffix(".tmp.json")
-            with open(temp_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    {
-                        "version": "1.0",
-                        "updated_at": datetime.now().isoformat(),
-                        "entries": [entry.to_dict() for entry in self._entries],
-                    },
-                    f,
-                    indent=2,
-                    ensure_ascii=False,
-                )
-                f.flush()
-                os.fsync(f.fileno())
-
-            # Atomic rename
-            temp_path.replace(self.storage_path)
+            atomic_write_json(
+                self.storage_path,
+                {
+                    "version": "1.0",
+                    "updated_at": datetime.now().isoformat(),
+                    "entries": [entry.to_dict() for entry in self._entries],
+                },
+                indent=2,
+                ensure_ascii=False,
+                fsync=True,
+            )
             logger.debug(f"Saved {len(self._entries)} entries to {self.storage_path}")
             return True
         except (IOError, OSError, PermissionError) as e:

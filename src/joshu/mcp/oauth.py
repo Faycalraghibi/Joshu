@@ -26,7 +26,6 @@ import base64
 import hashlib
 import json
 import logging
-import os
 import re
 import secrets
 import threading
@@ -40,7 +39,8 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 import httpx
 
-from joshu import __version__
+from joshu._version import __version__
+from joshu.core.fs_atomic import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +79,7 @@ def load_auth(server: str) -> Dict[str, Any]:
 
 def save_auth(server: str, data: Dict[str, Any]) -> Path:
     path = auth_path(server)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    atomic_write_json(path, data, indent=2, mode=0o600)
     return path
 
 

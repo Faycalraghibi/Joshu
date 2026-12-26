@@ -381,6 +381,18 @@ class AgentConversationMixin(_AgentMixinBase):
             int(k): str(v) for k, v in (session.get("shadow_snapshots") or {}).items()
         }
 
+    def save(self) -> None:
+        """Persist the current conversation to session storage."""
+        self._save()
+
+    def display_path(self, path: Path) -> Path:
+        """Return a path relative to the agent's working directory when possible."""
+        return self._display_path(path)
+
+    def add_note(self, note: str) -> None:
+        """Queue a harness note to prepend to the next user request."""
+        self._pending_notes.append(note)
+
     def _save(self) -> None:
         from joshu.core.sessions import save_session
 

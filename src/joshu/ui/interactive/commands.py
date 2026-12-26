@@ -315,27 +315,7 @@ class CommandHandler(SessionCommands, ConfigCommands, RuntimeCommands):
             return True
         from joshu.ui.cli_handlers import search_handler
 
-        tui = None
-        try:
-            from joshu.ui.interactive.tui import active_tui
-
-            tui = active_tui()
-        except Exception:
-            tui = None
-
-        if tui is None:
-            search_handler.handle_search_command(arg, max_results=None)
-            return True
-
-        has_console = hasattr(search_handler, "console")
-        original_console = getattr(search_handler, "console", None)
-        if has_console:
-            search_handler.console = _console()
-        try:
-            search_handler.handle_search_command(arg, max_results=None)
-        finally:
-            if has_console:
-                search_handler.console = original_console
+        search_handler.handle_search_command(arg, max_results=None)
         return True
 
     def cmd_init(self, arg: str = "") -> bool:

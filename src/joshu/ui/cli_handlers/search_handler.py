@@ -16,29 +16,59 @@ from joshu.tools.web_search import DDGS_AVAILABLE, search_web
 
 logger = logging.getLogger(__name__)
 console = Console()
+_DEFAULT_CONSOLE = console
 
 
-def handle_search_command(query: str, max_results: Optional[int] = None) -> None:
+def _resolve_console(override: Optional[Console] = None) -> Console:
+    """Resolve the Rich console for search output.
+
+    Honors an explicit `override`, any monkeypatch on `search_handler.console`,
+    and otherwise routes through `display.get_console()` when ResponsiveTUI is active.
+    """
+    if override is not None:
+        return override
+    if console is not _DEFAULT_CONSOLE:
+        return console
+    try:
+        from joshu.ui.interactive.tui import active_tui
+
+        if active_tui() is not None:
+            from joshu.ui.display import get_console
+
+            return get_console()
+    except Exception:
+        pass
+    return console
+
+
+def handle_search_command(
+    query: str,
+    max_results: Optional[int] = None,
+    *,
+    console: Optional[Console] = None,
+) -> None:
     """
     Handle the search command from CLI.
 
     Args:
         query: Search query string
         max_results: Optional maximum number of results to show (overrides config)
+        console: Optional Rich console override
     """
+    out = _resolve_console(console)
     config_manager = get_config_manager()
 
     if not config_manager.get("web_search_enabled", True):
-        console.print("[yellow]⚠[/yellow] Web search is disabled in configuration.")
-        console.print(
+        out.print("[yellow]⚠[/yellow] Web search is disabled in configuration.")
+        out.print(
             "[dim]Enable it with:[/dim] [cyan]joshu config --set web_search_enabled=true[/cyan]"
         )
         return
 
     if not DDGS_AVAILABLE:
-        console.print("[red]✗[/red] Web search library not installed.")
-        console.print("[dim]Install with:[/dim] [cyan]pip install ddgs[/cyan]")
-        console.print(
+        out.print("[red]✗[/red] Web search library not installed.")
+        out.print("[dim]Install with:[/dim] [cyan]pip install ddgs[/cyan]")
+        out.print(
             "[dim]Or:[/dim] [cyan]pip install -e .[/cyan] [dim]to install all dependencies[/dim]"
         )
         return
@@ -48,33 +78,33 @@ def handle_search_command(query: str, max_results: Optional[int] = None) -> None
 
     timeout = config_manager.get("web_search_timeout", 10)
 
-    console.print(f"[bold]🔍 Searching for:[/bold] {query}")
-    console.print()
+    out.print(f"[bold]🔍 Searching for:[/bold] {query}")
+    out.print()
 
     try:
-        with console.status("[bold cyan]Searching the web...", spinner="dots"):
+        with out.status("[bold cyan]Searching the web...", spinner="dots"):
             result = search_web(query, max_results=max_results, timeout=timeout)
     except Exception as e:
-        console.print(f"[red]✗ Search failed:[/red] {str(e)}")
+        out.print(f"[red]✗ Search failed:[/red] {str(e)}")
         logger.error(f"Search error: {e}", exc_info=True)
         return
 
     if not result.get("success"):
         error_msg = result.get("error", "Unknown error")
-        console.print(f"[red]✗ Search failed:[/red] {error_msg}")
+        out.print(f"[red]✗ Search failed:[/red] {error_msg}")
         return
 
     results = result.get("results", [])
 
     if not results:
-        console.print(f"[yellow]No results found for:[/yellow] {query}")
-        console.print("[dim]Try rephrasing your search query or using different keywords.[/dim]")
+        out.print(f"[yellow]No results found for:[/yellow] {query}")
+        out.print("[dim]Try rephrasing your search query or using different keywords.[/dim]")
         return
 
-    console.print(
+    out.print(
         f"[bold green]✓[/bold green] Found {len(results)} result{'s' if len(results) != 1 else ''}:"
     )
-    console.print()
+    out.print()
 
     for idx, item in enumerate(results, 1):
         title = item.get("title", "No title")
@@ -89,9 +119,7 @@ def handle_search_command(query: str, max_results: Optional[int] = None) -> None
             panel_content, title=f"[cyan]Result {idx}[/cyan]", border_style="blue", padding=(0, 1)
         )
 
-        console.print(panel)
-        console.print()
+        out.print(panel)
+        out.print()
 
-    console.print(
-        "[dim]💡 Tip: Use [cyan]--max-results N[/cyan] to show more or fewer results[/dim]"
-    )
+    out.print("[dim]💡 Tip: Use [cyan]--max-results N[/cyan] to show more or fewer results[/dim]")

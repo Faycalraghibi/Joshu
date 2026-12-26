@@ -12,7 +12,7 @@ import json
 import logging
 from typing import Any, Dict, Optional
 
-from joshu import __version__
+from joshu._version import __version__
 from joshu.mcp.exceptions import (
     MCPConnectionError,
     MCPTimeoutError,

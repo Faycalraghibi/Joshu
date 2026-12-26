@@ -136,6 +136,7 @@ list. Custom commands (`.joshu/commands/`) and skills appear there too.
 | `/jobs [show\|log\|apply\|stop\|approve\|deny <id>]` | Background jobs: list them, see one's answer and log, apply its work, stop it, or answer what it waits for |
 | `/team [<name> <message>]` | The agent team: its members and shared tasks, or send a teammate a message |
 | `/mcp` | MCP servers, whether they're connected and how many tools each has |
+| `/ide [status\|context\|enable\|disable\|install]` | IDE integration: check status, inspect editor context, enable/disable the local IDE server, or install the VS Code companion extension (see [IDE Integration](ide-integration.md)) |
 | `/search <query>` | Search the web |
 
 **Settings**

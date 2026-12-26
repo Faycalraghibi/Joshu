@@ -186,7 +186,7 @@ class SessionCommands:
             return True
         agent.title = title[:100]
         if agent.persist and len(agent.messages) > 1:
-            agent._save()
+            agent.save()
         _console().print(f"Renamed this conversation to: {agent.title}")
         return True
 
@@ -263,7 +263,7 @@ class SessionCommands:
         lines += [f"  - {commands_module._shorten(p)}" for p in rewind.prompts]
         if rewind.files:
             lines.append("Restored files:")
-            lines += [f"  {agent._display_path(p)}" for p in rewind.files]
+            lines += [f"  {agent.display_path(p)}" for p in rewind.files]
         if rewind.restore_point:
             lines.append(
                 "The project was restored from its snapshot, shell changes included. "
@@ -290,7 +290,7 @@ class SessionCommands:
         lines = [f"Undid file changes for: {checkpoint.prompt}"]
         for path, original in checkpoint.files.items():
             action = "deleted (was created)" if original is None else "restored"
-            lines.append(f"  {agent._display_path(path)} - {action}")
+            lines.append(f"  {agent.display_path(path)} - {action}")
         lines.append("Changes made by shell commands are not undone.")
         self.interactive_mode._show_message("\n".join(lines))
         return True

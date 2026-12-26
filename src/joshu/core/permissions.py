@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
+from joshu.core.fs_atomic import atomic_write_json
 from joshu.core.permission_previews import _multi_edit_preview as _multi_edit_preview
 from joshu.core.permission_previews import _notebook_preview as _notebook_preview
 from joshu.core.permission_previews import _patch_preview as _patch_preview
@@ -145,8 +146,7 @@ def _save_approval(path: Path, kind: str, value: str) -> None:
         return
     saved[kind].append(value)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+        atomic_write_json(path, saved, indent=2)
     except OSError as e:
         logger.warning(f"Could not save the approval to {path}: {e}")
 

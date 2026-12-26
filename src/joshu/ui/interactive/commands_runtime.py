@@ -261,7 +261,7 @@ class RuntimeCommands:
             return True
         mode = self.interactive_mode
         if mode._ensure_agent():
-            mode.agent._pending_notes.append(
+            mode.agent.add_note(
                 f"[Note: the user added the directory {directory}; you can read and edit "
                 "files there using absolute paths.]"
             )

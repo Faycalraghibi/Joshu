@@ -45,9 +45,10 @@ curl -N -H "Authorization: Bearer $TOKEN" http://localhost:8080/tasks/{TASK_ID}/
 graph LR
     Client[External Client] --> |HTTP/SSE| Server[A2A Server]
     Server --> Executor[AgentExecutor]
+    Executor --> Runner[AgentTaskRunner]
+    Runner --> Agent[Agent]
     Executor --> Bus[ExecutionEventBus]
     Executor --> Store[TaskStore]
-    Executor --> Tools[ToolExecutor]
     Bus --> |Events| Client
 ```
 
@@ -56,8 +57,9 @@ graph LR
 | Component | Purpose |
 |-----------|---------|
 | `A2AServer` | FastAPI HTTP server with CORS, SSE streaming |
-| `AgentExecutor` | Orchestrates task lifecycle, bridges to existing components |
-| `Task` | State container wrapping `ChatSession` + `CoreToolScheduler` |
+| `AgentExecutor` | Orchestrates task lifecycle and delegates execution to `AgentTaskRunner` |
+| `AgentTaskRunner` | Runs Joshu's tool-using `Agent` in a worker thread, bridging streamed events and tool approvals onto asyncio |
+| `Task` | State container tracking task lifecycle, settings, and persisted session/scheduler state |
 | `TaskStore` | Persistence layer (InMemory, File, NoOp) |
 | `ExecutionEventBus` | Pub/sub for streaming events to clients |
 | `CommandRegistry` | Maps CLI commands to executable handlers |
@@ -383,8 +385,6 @@ list_checkpoints = registry.get("restore.list")
 | `init` | Initialize project with AGENTS.md |
 | `restore` | Restore from checkpoint |
 | `restore.list` | List available checkpoints |
-| `extensions` | Extension management |
-| `extensions.list` | List installed extensions |
 
 ## Usage Examples
 
