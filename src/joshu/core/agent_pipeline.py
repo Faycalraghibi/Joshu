@@ -126,11 +126,6 @@ def truncate_output(text: str, limit: int) -> str:
 class AgentPipelineMixin(_AgentMixinBase):
     """Tool preparation, permission/hook gating, parallel execution, and post-edit diagnostics."""
 
-    if TYPE_CHECKING:
-        _last_call: Optional[tuple]
-        _repeats: int
-        _auto_client: Optional[Any]
-
     def _run_tool_calls(self, calls: List[ToolCall]) -> None:
         self._run_tool_batches(calls)
         self._attach_read_images(calls)

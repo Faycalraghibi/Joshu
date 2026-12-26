@@ -11,9 +11,9 @@ from typing import (
     Dict,
     List,
     Optional,
-    Protocol,
     Sequence,
     Set,
+    Tuple,
 )
 
 if TYPE_CHECKING:
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from joshu.core.tool_registry import ToolRegistry, ToolSpec
 
 
-class AgentHost(Protocol):
+class AgentHost:
     """Attributes and cross-mixin methods provided by `Agent` to its mixins."""
 
     # Core dependencies and configuration
@@ -117,63 +117,82 @@ class AgentHost(Protocol):
     _denials: Dict[str, int]
     _usage_at_start: Dict[str, int]
     _session_hooks_id: Optional[str]
+    _measured_context: Optional[Tuple[List[Dict[str, Any]], int, int]]
 
     # Cross-mixin methods
     def _shadow_repo(self) -> Any:
         """Return the project's shadow snapshot repo, or None."""
+        raise NotImplementedError
 
     def _save(self) -> None:
         """Persist the current conversation."""
+        raise NotImplementedError
 
     def _add_usage(self, usage: Dict[str, int]) -> None:
         """Add token usage counters under the usage lock."""
+        raise NotImplementedError
 
     def _add_cost(self, usage: Dict[str, int]) -> None:
         """Add token usage and estimated USD cost."""
+        raise NotImplementedError
 
     def _trace_event(self, kind: str, name: str, seconds: float, **details: Any) -> None:
         """Record a trace entry."""
+        raise NotImplementedError
 
     def _repo_map(self) -> Optional[str]:
         """Return the cached repository map for this conversation."""
+        raise NotImplementedError
 
     def _display_path(self, path: Path) -> Path:
         """Return a path relative to cwd when possible."""
+        raise NotImplementedError
 
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode and refresh the system prompt."""
+        raise NotImplementedError
 
     def refresh_system_prompt(self) -> None:
         """Rebuild the system prompt in-place."""
+        raise NotImplementedError
 
     def tool_specs(self) -> List[ToolSpec]:
         """Return active tool specs offered to the model."""
+        raise NotImplementedError
 
     def deferred_tools(self, specs: Optional[List[ToolSpec]] = None) -> List[ToolSpec]:
         """Return deferred tools not yet loaded."""
+        raise NotImplementedError
 
     def _load_tools_spec(self) -> ToolSpec:
         """Build the `load_tools` tool specification."""
+        raise NotImplementedError
 
     def _make_task_output_tool(self) -> ToolSpec:
         """Build the `task_output` tool specification."""
+        raise NotImplementedError
 
     def _make_send_message_tool(self) -> ToolSpec:
         """Build the `send_message` tool specification."""
+        raise NotImplementedError
 
     def _make_team_tasks_tool(self) -> ToolSpec:
         """Build the `team_tasks` tool specification."""
+        raise NotImplementedError
 
     def _can_edit_in_worktrees(self) -> bool:
         """Return whether editing sub-agents/teammates can run in worktrees."""
+        raise NotImplementedError
 
     def _start_background_task(
         self, description: str, prompt: str, agent: Optional[str], edit: bool = False
     ) -> str:
         """Start a sub-agent in a background thread."""
+        raise NotImplementedError
 
     def _run_editing_task(self, description: str, prompt: str, background: bool = False) -> str:
         """Run an editing sub-agent inside its own git worktree."""
+        raise NotImplementedError
 
     def _make_subagent(
         self,
@@ -188,19 +207,25 @@ class AgentHost(Protocol):
         session_id: Optional[str] = None,
     ) -> Agent:
         """Instantiate a sub-agent inheriting this agent's settings."""
+        raise NotImplementedError
 
     def _make_defined_subagent(self, spec: SubagentSpec, label: str, quiet: bool = False) -> Agent:
         """Instantiate a sub-agent from a user/project SubagentSpec."""
+        raise NotImplementedError
 
     @staticmethod
     def _cleanup_subagent_hooks(sub_agent: Agent) -> None:
         """Remove session-scoped hooks attached to a sub-agent."""
+        raise NotImplementedError
 
     def _run_member(self, member: Any, prompt: str) -> str:
         """Execute one turn/run of a teammate."""
+        raise NotImplementedError
 
     def _make_member_agent(self, member: Any, workspace: Optional[Path] = None) -> Agent:
         """Instantiate the Agent backing a teammate."""
+        raise NotImplementedError
 
     def _wait_for_team(self, timeout: int) -> str:
         """Wait for a team message or for all teammates to become idle."""
+        raise NotImplementedError

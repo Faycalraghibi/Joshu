@@ -74,6 +74,7 @@ DECISIONS = {
 
 TERMINAL = {TaskState.COMPLETED.value, TaskState.FAILED.value, TaskState.CANCELED.value}
 MAX_RUNS = 200
+MAX_RUN_EVENTS = 1000
 # Events after which a stream ends (the task finished or waits for an answer)
 FINAL_EVENTS = {EventType.CONFIRMATION_REQUEST, EventType.COMPLETE, EventType.ERROR}
 
@@ -98,6 +99,8 @@ class Run:
         self.task_id = task_id
         self.context_id = context_id
         self.events: List[AgentExecutionEvent] = []
+        self._event_offset = 0
+        self._subscribers = 0
         self.state = TaskState.SUBMITTED.value
         self.result = ""
         self.error = ""
@@ -105,6 +108,27 @@ class Run:
         self.done = False
         self._signal = asyncio.Event()
         self._job: Optional[asyncio.Task] = None
+
+    @property
+    def event_offset(self) -> int:
+        return self._event_offset
+
+    @property
+    def event_count(self) -> int:
+        return self._event_offset + len(self.events)
+
+    def add_subscriber(self) -> None:
+        self._subscribers += 1
+
+    def remove_subscriber(self) -> None:
+        if self._subscribers > 0:
+            self._subscribers -= 1
+        self._prune_events()
+
+    def _prune_events(self) -> None:
+        if self.done and self._subscribers == 0 and self.events:
+            self._event_offset += len(self.events)
+            self.events.clear()
 
     def start(self) -> None:
         self._job = asyncio.ensure_future(self._consume())
@@ -128,6 +152,7 @@ class Run:
                     self.state = TaskState.CANCELED.value
             self.pending = None
             self.done = True
+            self._prune_events()
             self._wake()
 
     def _record(self, event: AgentExecutionEvent) -> None:
@@ -146,6 +171,10 @@ class Run:
             self.state = TaskState.FAILED.value
             self.error = str(event.data.get("error") or "")
         self.events.append(event)
+        if len(self.events) > MAX_RUN_EVENTS:
+            overflow = len(self.events) - MAX_RUN_EVENTS
+            del self.events[:overflow]
+            self._event_offset += overflow
         self._wake()
 
     def _wake(self) -> None:
@@ -341,11 +370,12 @@ class JsonRpcHandler:
     def _keep(self, run: Run) -> None:
         self.runs[run.task_id] = run
         self.runs.move_to_end(run.task_id)
-        while len(self.runs) > MAX_RUNS:
-            oldest = next(iter(self.runs))
-            if not self.runs[oldest].done:
-                break
-            self.runs.pop(oldest)
+        if len(self.runs) > MAX_RUNS:
+            for tid in list(self.runs):
+                if len(self.runs) <= MAX_RUNS:
+                    break
+                if tid != run.task_id and self.runs[tid].done:
+                    self.runs.pop(tid, None)
 
     async def _start_or_answer(self, executor: AgentExecutor, params: Dict[str, Any]) -> Run:
         message = self._message(params)
@@ -422,25 +452,33 @@ class JsonRpcHandler:
     ) -> AsyncIterator[Dict[str, Any]]:
         """Stream results: the task, then status and artifact updates until it pauses."""
         run = await self._start_or_answer(executor, params)
-        seen = len(run.events)  # only what happens from here on
-        yield self._wrap_task(run, family)
-        ended = False
-        while True:
-            while seen < len(run.events):
-                event = run.events[seen]
-                seen += 1
-                update = self._update_for(run, event, family)
-                if update is not None:
-                    ended = event.event_type in FINAL_EVENTS or (
-                        event.event_type == EventType.STATE_CHANGE
-                        and event.data.get("new_state") in TERMINAL
-                    )
-                    yield update
-            if run.paused and seen >= len(run.events):
-                if not ended:  # e.g. canceled without a last event
-                    yield self._status_update(run, family)
-                break
-            await run.wait_for_change()
+        run.add_subscriber()
+        try:
+            seen = run.event_count  # only what happens from here on
+            yield self._wrap_task(run, family)
+            ended = False
+            while True:
+                while seen < run.event_count:
+                    if seen < run.event_offset:
+                        seen = run.event_offset
+                    if seen >= run.event_count:
+                        break
+                    event = run.events[seen - run.event_offset]
+                    seen += 1
+                    update = self._update_for(run, event, family)
+                    if update is not None:
+                        ended = event.event_type in FINAL_EVENTS or (
+                            event.event_type == EventType.STATE_CHANGE
+                            and event.data.get("new_state") in TERMINAL
+                        )
+                        yield update
+                if run.paused and seen >= run.event_count:
+                    if not ended:  # e.g. canceled without a last event
+                        yield self._status_update(run, family)
+                    break
+                await run.wait_for_change()
+        finally:
+            run.remove_subscriber()
 
     def _update_for(
         self, run: Run, event: AgentExecutionEvent, family: str

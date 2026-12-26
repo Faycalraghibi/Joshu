@@ -42,8 +42,36 @@ interface Proposal extends ProposalSummary {
 
 const DIFF_SCHEME = 'joshu-diff';
 const POLL_MS = 1000;
-const MAX_RECENT_FILES = 10;
-const MAX_SELECTED_TEXT = 16384;
+const DEFAULT_AUTO_CONNECT = true;
+const DEFAULT_SERVER_PORT = 0;
+const DEFAULT_CONTEXT_LIMIT = 16384;
+const DEFAULT_RECENT_FILES_LIMIT = 10;
+
+interface ExtensionConfig {
+  autoConnect: boolean;
+  serverPort: number;
+  contextLimit: number;
+  recentFilesLimit: number;
+}
+
+function getConfig(): ExtensionConfig {
+  const config = vscode.workspace.getConfiguration('joshu');
+  const rawPort = config.get<number>('serverPort', DEFAULT_SERVER_PORT);
+  const rawContextLimit = config.get<number>('contextLimit', DEFAULT_CONTEXT_LIMIT);
+  const rawRecentFilesLimit = config.get<number>('recentFilesLimit', DEFAULT_RECENT_FILES_LIMIT);
+  return {
+    autoConnect: config.get<boolean>('autoConnect', DEFAULT_AUTO_CONNECT),
+    serverPort: Number.isFinite(rawPort) && rawPort > 0 ? Math.floor(rawPort) : DEFAULT_SERVER_PORT,
+    contextLimit:
+      Number.isFinite(rawContextLimit) && rawContextLimit >= 0
+        ? Math.floor(rawContextLimit)
+        : DEFAULT_CONTEXT_LIMIT,
+    recentFilesLimit:
+      Number.isFinite(rawRecentFilesLimit) && rawRecentFilesLimit >= 0
+        ? Math.floor(rawRecentFilesLimit)
+        : DEFAULT_RECENT_FILES_LIMIT,
+  };
+}
 
 let serverInfo: ServerInfo | null = null;
 let recentFiles: string[] = [];
@@ -63,7 +91,7 @@ class DiffContentProvider implements vscode.TextDocumentContentProvider {
 }
 
 export function activate(context: vscode.ExtensionContext) {
-  discoverServer();
+  const { autoConnect } = getConfig();
 
   context.subscriptions.push(
     vscode.workspace.registerTextDocumentContentProvider(DIFF_SCHEME, new DiffContentProvider()),
@@ -74,17 +102,40 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('joshu.sendSelection', sendSelection),
     vscode.commands.registerCommand('joshu.showStatus', showStatus),
     vscode.commands.registerCommand('joshu.acceptDiff', () => answerCurrent('accept')),
-    vscode.commands.registerCommand('joshu.rejectDiff', () => answerCurrent('reject'))
+    vscode.commands.registerCommand('joshu.rejectDiff', () => answerCurrent('reject')),
+    {
+      dispose: () => {
+        if (contextTimer) {
+          clearTimeout(contextTimer);
+          contextTimer = undefined;
+        }
+      },
+    }
   );
 
-  pollTimer = setInterval(pollProposals, POLL_MS);
-  context.subscriptions.push({ dispose: () => pollTimer && clearInterval(pollTimer) });
-  updateContext();
+  if (autoConnect) {
+    discoverServer();
+    pollTimer = setInterval(pollProposals, POLL_MS);
+    context.subscriptions.push({
+      dispose: () => {
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = undefined;
+        }
+      },
+    });
+    updateContext();
+  }
 }
 
 export function deactivate() {
   if (pollTimer) {
     clearInterval(pollTimer);
+    pollTimer = undefined;
+  }
+  if (contextTimer) {
+    clearTimeout(contextTimer);
+    contextTimer = undefined;
   }
 }
 
@@ -109,11 +160,17 @@ function processAlive(pid?: number): boolean {
   }
 }
 
-/** The newest live Joshu server, preferring one started in this workspace. */
+/** The newest live Joshu server, preferring configured port then this workspace. */
 function discoverServer(): void {
   const tmpDir = os.tmpdir();
   const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? '';
-  let best: { info: ServerInfo; mtime: number; matches: boolean } | null = null;
+  const preferredPort = getConfig().serverPort;
+  let best: {
+    info: ServerInfo;
+    mtime: number;
+    matchesPort: boolean;
+    matchesWorkspace: boolean;
+  } | null = null;
   try {
     for (const file of fs.readdirSync(tmpDir)) {
       if (!file.startsWith('joshu-ide-server-') || !file.endsWith('.json')) {
@@ -126,14 +183,18 @@ function discoverServer(): void {
           continue;
         }
         const root = info.workspace_path || info.workspacePath || '';
-        const matches = !!workspace && !!root && samePath(root, workspace);
+        const matchesPort = preferredPort > 0 && info.port === preferredPort;
+        const matchesWorkspace = !!workspace && !!root && samePath(root, workspace);
         const mtime = fs.statSync(full).mtimeMs;
         if (
           !best ||
-          (matches && !best.matches) ||
-          (matches === best.matches && mtime > best.mtime)
+          (matchesPort && !best.matchesPort) ||
+          (matchesPort === best.matchesPort && matchesWorkspace && !best.matchesWorkspace) ||
+          (matchesPort === best.matchesPort &&
+            matchesWorkspace === best.matchesWorkspace &&
+            mtime > best.mtime)
         ) {
-          best = { info, mtime, matches };
+          best = { info, mtime, matchesPort, matchesWorkspace };
         }
       } catch {
         // unreadable or half-written: skip it
@@ -145,7 +206,11 @@ function discoverServer(): void {
   serverInfo = best ? best.info : null;
 }
 
-function request(method: 'GET' | 'POST', endpoint: string, data?: unknown): Promise<any> {
+function request(
+  method: 'GET' | 'POST',
+  endpoint: string,
+  data?: unknown
+): Promise<{ status: number; body: any }> {
   return new Promise((resolve, reject) => {
     if (!serverInfo) {
       discoverServer();
@@ -173,6 +238,9 @@ function request(method: 'GET' | 'POST', endpoint: string, data?: unknown): Prom
         const chunks: Buffer[] = [];
         res.on('data', (chunk: Buffer) => chunks.push(chunk));
         res.on('end', () => {
+          if (res.statusCode === 401) {
+            serverInfo = null;
+          }
           const text = Buffer.concat(chunks).toString('utf-8');
           try {
             resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : {} });
@@ -194,11 +262,12 @@ function request(method: 'GET' | 'POST', endpoint: string, data?: unknown): Prom
 // ----------------------------------------------------------------- context
 
 function buildContext(): IdeContext {
+  const { contextLimit, recentFilesLimit } = getConfig();
   const editor = vscode.window.activeTextEditor;
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
   let selectedText = '';
-  let cursorPosition = null;
-  let activeFile = null;
+  let cursorPosition: { line: number; column: number } | null = null;
+  let activeFile: string | null = null;
 
   if (editor && editor.document.uri.scheme === 'file') {
     activeFile = editor.document.uri.fsPath;
@@ -207,13 +276,13 @@ function buildContext(): IdeContext {
       column: editor.selection.active.character + 1,
     };
     if (!editor.selection.isEmpty) {
-      selectedText = editor.document.getText(editor.selection).substring(0, MAX_SELECTED_TEXT);
+      selectedText = editor.document.getText(editor.selection).substring(0, contextLimit);
     }
   }
 
   return {
     workspace_path: workspaceFolder?.uri.fsPath || '',
-    recent_files: recentFiles.slice(0, MAX_RECENT_FILES).map((f) => ({
+    recent_files: recentFiles.slice(0, recentFilesLimit).map((f) => ({
       path: f,
       language: '',
       is_active: f === activeFile,
@@ -229,6 +298,9 @@ function updateContext(): void {
 }
 
 function scheduleContextUpdate(): void {
+  if (!serverInfo && !getConfig().autoConnect) {
+    return;
+  }
   if (contextTimer) {
     clearTimeout(contextTimer);
   }
@@ -236,7 +308,11 @@ function scheduleContextUpdate(): void {
 }
 
 function remember(filePath: string): void {
-  recentFiles = [filePath, ...recentFiles.filter((f) => f !== filePath)].slice(0, MAX_RECENT_FILES);
+  const { recentFilesLimit } = getConfig();
+  recentFiles = [filePath, ...recentFiles.filter((f) => f !== filePath)].slice(
+    0,
+    recentFilesLimit
+  );
 }
 
 function onActiveEditorChange(editor: vscode.TextEditor | undefined): void {

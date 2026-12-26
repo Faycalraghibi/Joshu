@@ -32,7 +32,7 @@ REQUEST_TIMEOUT = 5.0
 
 
 def current_version() -> str:
-    from joshu import __version__
+    from joshu._version import __version__
 
     return str(__version__)
 

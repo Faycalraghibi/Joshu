@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from typing import Any, Dict, Optional
 
 from joshu import __version__
@@ -62,7 +61,9 @@ class StdioTransport(MCPTransport):
             raise MCPConnectionError(self.server_name, "No command specified for stdio transport")
 
         try:
-            env = os.environ.copy()
+            from joshu.core.secrets import child_environment
+
+            env = child_environment()
             env.update(self.config.env)
 
             logger.info(f"Starting MCP server: {self.config.command} {' '.join(self.config.args)}")

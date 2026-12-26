@@ -137,7 +137,7 @@ def _build(span_exporter: Any, metric_reader: Any = None, metric_exporter: Any =
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor
 
-    from joshu import __version__
+    from joshu._version import __version__
 
     resource = Resource.create(
         {"service.name": os.getenv("OTEL_SERVICE_NAME", "joshu"), "service.version": __version__}

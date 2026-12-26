@@ -47,11 +47,6 @@ EXIT_PLAN_PROMPT = (
 class AgentToolsMixin(_AgentMixinBase):
     """Local tool factories, deferred tool resolution, and cached OpenAI tool schemas."""
 
-    if TYPE_CHECKING:
-        _tools_cache: Optional[List[Dict[str, Any]]]
-        _tools_cache_key: Optional[tuple]
-        team: Optional[Any]
-
     def tool_specs(self) -> List[ToolSpec]:
         """Tools offered to the model (deferred tools only once loaded)."""
         specs = self._all_tool_specs()

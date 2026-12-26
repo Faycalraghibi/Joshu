@@ -538,11 +538,20 @@ def configure_shell_sandbox(
         (active sandbox or None, whether sandboxed commands skip approval,
         warning for the user or None)
     """
-    from joshu.tools.shell_tool import set_shell_refusal, set_shell_sandbox
+    from joshu.tools.shell_tool import (
+        get_shell_config,
+        set_shell_refusal,
+        set_shell_sandbox,
+    )
 
+    prev = get_shell_config().sandbox
     try:
         settings = SandboxSettings.from_config(data)
     except ValueError as e:
+        if prev is not None:
+            close_fn = getattr(prev, "close", None)
+            if callable(close_fn):
+                close_fn()
         set_shell_sandbox(None)
         required = _flag((data or {}).get("fail_if_unavailable", False))
         set_shell_refusal(REFUSAL if required else None)
@@ -550,6 +559,10 @@ def configure_shell_sandbox(
         return None, False, f"Invalid shell_sandbox setting: {e}.{refused}"
 
     sandbox, warning = resolve_sandbox(settings, workspace)
+    if prev is not None and prev is not sandbox:
+        close_fn = getattr(prev, "close", None)
+        if callable(close_fn):
+            close_fn()
     set_shell_sandbox(sandbox)
     if sandbox is None and settings.mode != "off" and settings.fail_if_unavailable:
         set_shell_refusal(REFUSAL)

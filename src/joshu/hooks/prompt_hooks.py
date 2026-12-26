@@ -13,12 +13,11 @@ event goes ahead by default (and the problem is logged), or blocks when
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 import threading
 from typing import Any, Optional
 
+from joshu.core.json_decision import complete_json_decision, extract_json_object
 from joshu.hooks.schemas import HookResponse, HookResult
 
 logger = logging.getLogger(__name__)
@@ -67,14 +66,7 @@ def reset() -> None:
 
 def decision(text: str) -> Optional[dict[str, Any]]:
     """The {"ok": ...} object in a model's reply, or None."""
-    match = re.search(r"\{.*\}", text or "", re.S)
-    if not match:
-        return None
-    try:
-        data = json.loads(match.group(0))
-    except ValueError:
-        return None
-    return data if isinstance(data, dict) and isinstance(data.get("ok"), bool) else None
+    return extract_json_object(text, predicate=lambda d: isinstance(d.get("ok"), bool))
 
 
 def _prompt_failure(what: str, on_failure: str) -> HookResult:
@@ -101,21 +93,15 @@ def run_prompt_hook(
         else f"{prompt}\n\nEvent:\n{event_json}"
     )
     messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": instructions}]
-    options: dict[str, Any] = {"max_tokens": 400, "temperature": 0.0, "thinking": False}
-    if timeout is not None:
-        options["timeout"] = timeout
     try:
         client = _hook_client()
-        try:
-            turn = client.complete(messages, **options)
-        except TypeError:  # a client without thinking/timeout kwargs
-            turn = client.complete(messages, max_tokens=400, temperature=0.0)
+        reply = complete_json_decision(client, messages, max_tokens=400, timeout=timeout)
     except Exception as e:
         logger.warning(f"Prompt hook couldn't ask the model: {e}")
         return _prompt_failure(str(e) or type(e).__name__, on_failure)
-    answer = decision(turn.content or "")
+    answer = decision(reply)
     if answer is None:
-        logger.warning(f"Prompt hook got no decision: {(turn.content or '')[:120]!r}")
+        logger.warning(f"Prompt hook got no decision: {reply[:120]!r}")
         return _prompt_failure("no decision in the reply", on_failure)
     if answer.get("ok") is False:
         reason = str(answer.get("reason") or "A prompt hook stopped this.")

@@ -12,6 +12,7 @@ import ipaddress
 import logging
 import re
 import socket
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin, urlparse
 
@@ -124,6 +125,65 @@ def _private_fetch_allowed() -> bool:
         return False
 
 
+def _error_result(url: str, error: str, content_type: Optional[str] = None) -> Dict[str, Any]:
+    return {
+        "success": False,
+        "url": url,
+        "content": None,
+        "content_type": content_type,
+        "error": error,
+    }
+
+
+def _open_response(
+    client: Any,
+    target: str,
+    timeout: int,
+    headers: Dict[str, str],
+) -> AbstractContextManager[Any]:
+    """Open a single HTTP GET response via streaming client or patched httpx.get."""
+    if client is not None:
+        return client.stream("GET", target)
+    return nullcontext(httpx.get(target, timeout=timeout, headers=headers, follow_redirects=False))
+
+
+def _read_error_preview(response: Any, streaming: bool) -> str:
+    if streaming:
+        preview_chunks: list[bytes] = []
+        preview_len = 0
+        for chunk in response.iter_bytes():
+            preview_chunks.append(chunk)
+            preview_len += len(chunk)
+            if preview_len >= 400:
+                break
+        return b"".join(preview_chunks).decode(response.encoding or "utf-8", errors="replace")[:200]
+    text = response.text
+    return text[:200] if isinstance(text, str) and text else ""
+
+
+def _read_response_body(response: Any, streaming: bool) -> Optional[str]:
+    """Read response body while enforcing MAX_DOWNLOAD_BYTES in both transport modes."""
+    if streaming:
+        chunks: list[bytes] = []
+        total_bytes = 0
+        for chunk in response.iter_bytes():
+            total_bytes += len(chunk)
+            if total_bytes > MAX_DOWNLOAD_BYTES:
+                return None
+            chunks.append(chunk)
+        return b"".join(chunks).decode(response.encoding or "utf-8", errors="replace")
+
+    raw_content = getattr(response, "content", None)
+    if isinstance(raw_content, (bytes, bytearray)) and len(raw_content) > MAX_DOWNLOAD_BYTES:
+        return None
+    text = response.text
+    if isinstance(text, str):
+        if len(text.encode("utf-8")) > MAX_DOWNLOAD_BYTES:
+            return None
+        return text
+    return ""
+
+
 def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
     """
     Fetch raw content from a URL using httpx.
@@ -141,22 +201,10 @@ def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
             - error: error message if success is False
     """
     if not HTTPX_AVAILABLE:
-        return {
-            "success": False,
-            "url": url,
-            "content": None,
-            "content_type": None,
-            "error": "httpx library not installed. Install with: pip install httpx",
-        }
+        return _error_result(url, "httpx library not installed. Install with: pip install httpx")
 
     if not is_valid_url(url):
-        return {
-            "success": False,
-            "url": url,
-            "content": None,
-            "content_type": None,
-            "error": f"Invalid URL: '{url}'. Only HTTP/HTTPS URLs are supported.",
-        }
+        return _error_result(url, f"Invalid URL: '{url}'. Only HTTP/HTTPS URLs are supported.")
 
     try:
         logger.info(f"Fetching URL: {url}")
@@ -167,137 +215,70 @@ def fetch_url(url: str, timeout: int = DEFAULT_TIMEOUT) -> Dict[str, Any]:
             "Accept-Language": "en-US,en;q=0.5",
         }
 
-        # Redirects are followed one at a time, so each target is checked:
-        # a public page can't send the request to a local address
+        # Use streaming Client unless tests patched `joshu.tools.web_fetch.httpx.get`.
+        use_streaming = httpx.get is _REAL_HTTPX_GET
+        body_text = ""
+        content_type = ""
         target = url
-        if httpx.get is not _REAL_HTTPX_GET:
-            # Compatibility path when tests patch `joshu.tools.web_fetch.httpx.get`
+
+        with ExitStack() as stack:
+            client = (
+                stack.enter_context(
+                    httpx.Client(timeout=timeout, headers=headers, follow_redirects=False)
+                )
+                if use_streaming
+                else None
+            )
+
+            # Redirects are followed one at a time, so each target is checked:
+            # a public page can't send the request to a local address
             for _ in range(MAX_REDIRECTS + 1):
+                if not is_valid_url(target):
+                    return _error_result(url, f"Refused redirect to invalid URL: '{target}'.")
                 refused = _private_target_error(target)
                 if refused:
-                    return {
-                        "success": False,
-                        "url": url,
-                        "content": None,
-                        "content_type": None,
-                        "error": refused,
-                    }
-                response = httpx.get(
-                    target, timeout=timeout, headers=headers, follow_redirects=False
-                )
-                location = response.headers.get("location")
-                if response.status_code in (301, 302, 303, 307, 308) and location:
-                    target = urljoin(target, location)
-                    continue
-                break
-            else:
-                return {
-                    "success": False,
-                    "url": url,
-                    "content": None,
-                    "content_type": None,
-                    "error": f"Too many redirects (more than {MAX_REDIRECTS})",
-                }
+                    return _error_result(url, refused)
 
-            declared = response.headers.get("content-length")
-            if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
-                return {
-                    "success": False,
-                    "url": url,
-                    "content": None,
-                    "content_type": response.headers.get("content-type"),
-                    "error": f"The page is too large ({int(declared)} bytes; the limit is "
-                    f"{MAX_DOWNLOAD_BYTES}). Download it with a shell command if you need it.",
-                }
+                with _open_response(client, target, timeout, headers) as response:
+                    location = response.headers.get("location")
+                    if response.status_code in (301, 302, 303, 307, 308) and location:
+                        target = urljoin(target, location)
+                        continue
 
-            if response.status_code >= 400:
-                return {
-                    "success": False,
-                    "url": url,
-                    "content": None,
-                    "content_type": response.headers.get("content-type"),
-                    "error": f"HTTP {response.status_code}: {response.text[:200] if response.text else 'No response body'}",
-                }
-
-            content_type = response.headers.get("content-type", "")
-            body_text = response.text
-        else:
-            body_text = ""
-            content_type = ""
-            with httpx.Client(timeout=timeout, headers=headers, follow_redirects=False) as client:
-                for _ in range(MAX_REDIRECTS + 1):
-                    refused = _private_target_error(target)
-                    if refused:
-                        return {
-                            "success": False,
-                            "url": url,
-                            "content": None,
-                            "content_type": None,
-                            "error": refused,
-                        }
-                    with client.stream("GET", target) as response:
-                        location = response.headers.get("location")
-                        if response.status_code in (301, 302, 303, 307, 308) and location:
-                            target = urljoin(target, location)
-                            continue
-
-                        declared = response.headers.get("content-length")
-                        if declared and declared.isdigit() and int(declared) > MAX_DOWNLOAD_BYTES:
-                            return {
-                                "success": False,
-                                "url": url,
-                                "content": None,
-                                "content_type": response.headers.get("content-type"),
-                                "error": f"The page is too large ({int(declared)} bytes; the limit is "
-                                f"{MAX_DOWNLOAD_BYTES}). Download it with a shell command if you need it.",
-                            }
-
-                        content_type = response.headers.get("content-type", "")
-                        if response.status_code >= 400:
-                            preview_chunks: list[bytes] = []
-                            preview_len = 0
-                            for chunk in response.iter_bytes():
-                                preview_chunks.append(chunk)
-                                preview_len += len(chunk)
-                                if preview_len >= 400:
-                                    break
-                            preview = b"".join(preview_chunks).decode(
-                                response.encoding or "utf-8", errors="replace"
-                            )[:200]
-                            return {
-                                "success": False,
-                                "url": url,
-                                "content": None,
-                                "content_type": content_type,
-                                "error": f"HTTP {response.status_code}: {preview if preview else 'No response body'}",
-                            }
-
-                        chunks: list[bytes] = []
-                        total_bytes = 0
-                        for chunk in response.iter_bytes():
-                            total_bytes += len(chunk)
-                            if total_bytes > MAX_DOWNLOAD_BYTES:
-                                return {
-                                    "success": False,
-                                    "url": url,
-                                    "content": None,
-                                    "content_type": content_type,
-                                    "error": f"The page is too large (exceeds the {MAX_DOWNLOAD_BYTES}-byte "
-                                    "limit). Download it with a shell command if you need it.",
-                                }
-                            chunks.append(chunk)
-                        body_text = b"".join(chunks).decode(
-                            response.encoding or "utf-8", errors="replace"
+                    declared = response.headers.get("content-length")
+                    if (
+                        isinstance(declared, str)
+                        and declared.isdigit()
+                        and int(declared) > MAX_DOWNLOAD_BYTES
+                    ):
+                        return _error_result(
+                            url,
+                            f"The page is too large ({int(declared)} bytes; the limit is "
+                            f"{MAX_DOWNLOAD_BYTES}). Download it with a shell command if you need it.",
+                            content_type=response.headers.get("content-type"),
                         )
-                        break
-                else:
-                    return {
-                        "success": False,
-                        "url": url,
-                        "content": None,
-                        "content_type": None,
-                        "error": f"Too many redirects (more than {MAX_REDIRECTS})",
-                    }
+
+                    content_type = response.headers.get("content-type", "")
+                    if response.status_code >= 400:
+                        preview = _read_error_preview(response, use_streaming)
+                        return _error_result(
+                            url,
+                            f"HTTP {response.status_code}: {preview if preview else 'No response body'}",
+                            content_type=response.headers.get("content-type"),
+                        )
+
+                    maybe_body = _read_response_body(response, use_streaming)
+                    if maybe_body is None:
+                        return _error_result(
+                            url,
+                            f"The page is too large (exceeds the {MAX_DOWNLOAD_BYTES}-byte "
+                            "limit). Download it with a shell command if you need it.",
+                            content_type=content_type,
+                        )
+                    body_text = maybe_body
+                    break
+            else:
+                return _error_result(url, f"Too many redirects (more than {MAX_REDIRECTS})")
 
         # Convert HTML to markdown for better readability
         if "text/html" in content_type:

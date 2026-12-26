@@ -46,6 +46,10 @@ LATEST_PROTOCOL_VERSION = "2025-06-18"
 HELPER_TIMEOUT = 15
 
 
+class _MCPAuthError(MCPConnectionError):
+    """Auth failure (401) that must surface directly without transport fallback."""
+
+
 def resolve_headers(config: MCPServerConfig) -> Dict[str, str]:
     """The configured headers plus the headers helper's output."""
     headers = {k: expand_variables(v) for k, v in (config.headers or {}).items()}
@@ -255,28 +259,44 @@ class HTTPTransport(MCPTransport):
         except httpx.HTTPError as e:
             raise MCPTransportError(self.server_name, str(e), "http")
 
-    async def _after_unauthorized(
-        self, response: httpx.Response, request: Dict[str, Any]
-    ) -> httpx.Response:
-        """A 401: retry once with a refreshed token, else say how to log in."""
+    def _login_required_error(self) -> _MCPAuthError:
+        return _MCPAuthError(
+            self.server_name,
+            f"the server needs a login: run `joshu mcp login {self.server_name}` "
+            "(or configure an Authorization header)",
+        )
+
+    async def _refresh_token(self, response: httpx.Response) -> bool:
+        """Record WWW-Authenticate from a 401 and refresh the OAuth token once."""
         from joshu.mcp import oauth
 
-        assert self._client is not None and self.config.url
+        assert self._client is not None
         self.auth_challenge = response.headers.get("www-authenticate", "")
         if self._uses_oauth(resolve_headers(self.config)):
             token = await asyncio.to_thread(oauth.refresh, self.server_name)
             if token:
                 self._client.headers["Authorization"] = f"Bearer {token}"
-                retried = await self._client.post(
-                    self.config.url, json=request, headers=self._session_headers()
-                )
-                if retried.status_code != 401:
-                    return retried
-        raise MCPConnectionError(
-            self.server_name,
-            f"the server needs a login: run `joshu mcp login {self.server_name}` "
-            "(or configure an Authorization header)",
-        )
+                return True
+        return False
+
+    async def _after_unauthorized(
+        self,
+        response: httpx.Response,
+        request: Dict[str, Any],
+        *,
+        url: Optional[str] = None,
+        headers: Optional[Dict[str, str]] = None,
+    ) -> httpx.Response:
+        """A 401: retry once with a refreshed token, else say how to log in."""
+        assert self._client is not None and self.config.url
+        if await self._refresh_token(response):
+            target_url = url or self.config.url
+            req_headers = self._session_headers() if headers is None else headers
+            retried = await self._client.post(target_url, json=request, headers=req_headers)
+            if retried.status_code != 401:
+                return retried
+            self.auth_challenge = retried.headers.get("www-authenticate", "") or self.auth_challenge
+        raise self._login_required_error()
 
     async def _handle_sse_response(self, response: httpx.Response) -> Dict[str, Any]:
         """
@@ -363,6 +383,12 @@ class SSETransport(HTTPTransport):
             endpoint_found = asyncio.get_running_loop().create_future()
             self._reader = asyncio.create_task(self._read_stream(endpoint_found))
             self._endpoint = await asyncio.wait_for(endpoint_found, self.config.timeout)
+        except _MCPAuthError:
+            await self._close_stream()
+            await self._client.aclose()
+            self._client = None
+            self._endpoint = None
+            raise
         except Exception as e:
             logger.info(
                 f"{self.server_name}: no SSE endpoint ({e}); trying streamable HTTP instead"
@@ -377,6 +403,8 @@ class SSETransport(HTTPTransport):
             await self._send_notification("notifications/initialized", {})
         except Exception as e:
             await self.disconnect()
+            if isinstance(e, MCPConnectionError):
+                raise
             raise MCPConnectionError(self.server_name, str(e))
         logger.info(f"Connected to MCP server: {self.server_name} at {self.config.url} (SSE)")
         return True
@@ -384,22 +412,31 @@ class SSETransport(HTTPTransport):
     async def _read_stream(self, endpoint_found: "asyncio.Future[str]") -> None:
         assert self._client is not None and self.config.url
         try:
-            async with self._client.stream("GET", self.config.url) as response:
-                self._stream_response = response
-                kind = response.headers.get("content-type", "")
-                if response.status_code >= 400 or "text/event-stream" not in kind:
-                    raise MCPConnectionError(
-                        self.server_name, f"GET answered {response.status_code} {kind}"
-                    )
-                event, data = "message", []
-                async for line in response.aiter_lines():
-                    if line.startswith("event:"):
-                        event = line[6:].strip()
-                    elif line.startswith("data:"):
-                        data.append(line[5:].strip())
-                    elif not line.strip() and data:
-                        self._dispatch(event, "\n".join(data), endpoint_found)
-                        event, data = "message", []
+            for attempt in range(2):
+                async with self._client.stream("GET", self.config.url) as response:
+                    self._stream_response = response
+                    if response.status_code == 401:
+                        if attempt == 0 and await self._refresh_token(response):
+                            continue
+                        self.auth_challenge = (
+                            response.headers.get("www-authenticate", "") or self.auth_challenge
+                        )
+                        raise self._login_required_error()
+                    kind = response.headers.get("content-type", "")
+                    if response.status_code >= 400 or "text/event-stream" not in kind:
+                        raise MCPConnectionError(
+                            self.server_name, f"GET answered {response.status_code} {kind}"
+                        )
+                    event, data = "message", []
+                    async for line in response.aiter_lines():
+                        if line.startswith("event:"):
+                            event = line[6:].strip()
+                        elif line.startswith("data:"):
+                            data.append(line[5:].strip())
+                        elif not line.strip() and data:
+                            self._dispatch(event, "\n".join(data), endpoint_found)
+                            event, data = "message", []
+                    break
         except Exception as e:
             if not endpoint_found.done():
                 endpoint_found.set_exception(e)
@@ -438,6 +475,10 @@ class SSETransport(HTTPTransport):
         request = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         try:
             response = await self._client.post(self._endpoint, json=request)
+            if response.status_code == 401:
+                response = await self._after_unauthorized(
+                    response, request, url=self._endpoint, headers={}
+                )
             response.raise_for_status()
             message = await asyncio.wait_for(future, self.config.timeout)
         except asyncio.TimeoutError:

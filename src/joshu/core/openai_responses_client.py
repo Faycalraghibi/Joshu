@@ -30,7 +30,6 @@ from joshu.core.http_transport import MAX_RETRY_AFTER as MAX_RETRY_AFTER
 from joshu.core.http_transport import (
     build_httpx_client,
     describe_error,
-    http_error,
     ignore_text,
     retry_delay,
     send_with_retries,
@@ -68,6 +67,8 @@ _text_of = text_of
 class OpenAIResponsesClient:
     """Chat client for OpenAI's native Responses API."""
 
+    api_key_provider: Optional[Callable[[], Optional[str]]] = None
+
     def __init__(
         self,
         base_url: str,
@@ -78,10 +79,13 @@ class OpenAIResponsesClient:
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         max_retries: int = DEFAULT_REQUEST_RETRIES,
         transport: Optional[httpx.BaseTransport] = None,
+        api_key_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self.base_url = base_url
         self.model = model
         self.api_key = api_key
+        # Called for each request when the key is a short-lived token
+        self.api_key_provider = api_key_provider
         self.extra_headers = {k: v for k, v in (extra_headers or {}).items() if v}
         self.extra_body = dict(extra_body or {})
         self.max_retries = max(0, max_retries)
@@ -155,6 +159,9 @@ class OpenAIResponsesClient:
         return payload
 
     def _headers(self) -> Dict[str, str]:
+        provider = getattr(self, "api_key_provider", None)
+        if provider is not None:
+            self.api_key = provider() or self.api_key
         headers: Dict[str, str] = {"content-type": "application/json"}
         if self.api_key and self.api_key != "not-needed":
             headers["authorization"] = f"Bearer {self.api_key}"
@@ -183,14 +190,6 @@ class OpenAIResponsesClient:
             max_retries=self.max_retries,
             timeout=timeout,
             sleep_fn=_sleep,
-        )
-
-    def _http_error(self, response: httpx.Response) -> LLMError:
-        return http_error(
-            response,
-            model=self.model,
-            base_url=self.base_url,
-            unavailable_status=UNAVAILABLE_STATUS,
         )
 
     # ------------------------------------------------------------- streaming
