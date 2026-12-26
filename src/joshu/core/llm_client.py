@@ -172,6 +172,8 @@ def get_warm_ssl_context() -> Optional[ssl.SSLContext]:
 class OpenAIChatClient:
     """Chat client for OpenAI-compatible APIs."""
 
+    api_key_provider: Optional[Callable[[], Optional[str]]] = None
+
     def __init__(
         self,
         base_url: str,
@@ -184,11 +186,14 @@ class OpenAIChatClient:
         timeout: float = DEFAULT_REQUEST_TIMEOUT,
         max_retries: int = DEFAULT_REQUEST_RETRIES,
         high_effort_options: Optional[Dict[str, Any]] = None,
+        api_key_provider: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         from openai import OpenAI
 
         self.base_url = base_url
         self.model = model
+        # Called before each request when the key is a short-lived token
+        self.api_key_provider = api_key_provider
         self.extra_headers = {k: v for k, v in (extra_headers or {}).items() if v}
         # Provider-specific request fields, e.g. OpenRouter's usage accounting
         self.extra_body = dict(extra_body or {})
@@ -287,6 +292,11 @@ class OpenAIChatClient:
             request["extra_body"] = extra_body
         if timeout is not None:
             request["timeout"] = timeout
+        provider = getattr(self, "api_key_provider", None)
+        if provider is not None:
+            fresh = provider()
+            if fresh:
+                self._client.api_key = fresh
 
         try:
             # Streamed even when nothing is shown (joshu run, -p, the SDK): the
@@ -700,15 +710,16 @@ def _client_for_provider(
             where += f" or make `{provider.api_key_command}` work"
         raise LLMError(f"Provider '{provider.name}' needs an API key: {where}.")
 
+    refresh: Optional[Callable[[], Optional[str]]] = None
+    if getattr(provider, "api_key_command", None) and not (
+        provider.api_key or (provider.api_key_env and os.getenv(provider.api_key_env))
+    ):
+        refresh = provider.resolve_api_key  # a short-lived token: fetched again when stale
+
     protocol = getattr(provider, "protocol", "openai")
     if protocol == "anthropic":
         from joshu.core.anthropic_client import AnthropicChatClient
 
-        refresh = None
-        if getattr(provider, "api_key_command", None) and not (
-            provider.api_key or (provider.api_key_env and os.getenv(provider.api_key_env))
-        ):
-            refresh = provider.resolve_api_key  # a short-lived token: fetched again when stale
         return AnthropicChatClient(
             base_url=base_url,
             api_key=api_key or "",
@@ -727,6 +738,7 @@ def _client_for_provider(
         return OpenAIResponsesClient(
             base_url=base_url,
             api_key=api_key or "not-needed",
+            api_key_provider=refresh,
             model=model,
             extra_headers=dict(provider.headers),
             extra_body=dict(provider.request_options),
@@ -736,6 +748,7 @@ def _client_for_provider(
     return OpenAIChatClient(
         base_url=base_url,
         api_key=api_key or "not-needed",
+        api_key_provider=refresh,
         model=model,
         extra_headers=dict(provider.headers),
         extra_body=dict(provider.request_options),

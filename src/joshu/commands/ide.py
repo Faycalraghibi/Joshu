@@ -213,6 +213,22 @@ def ide_disable() -> CommandActionReturn:
         )
 
 
+def _get_extension_dir() -> Path:
+    """Return the local VS Code companion extension source directory."""
+    return Path(__file__).parent.parent.parent.parent / "packages" / "vscode-joshu-companion"
+
+
+def _find_extension_vsix(extension_dir: Path) -> Optional[Path]:
+    """Return the newest packaged `.vsix` inside `extension_dir` or `extension_dir/dist`."""
+    candidates: List[Path] = []
+    for search_dir in (extension_dir, extension_dir / "dist"):
+        if search_dir.is_dir():
+            candidates.extend(p for p in search_dir.glob("*.vsix") if p.is_file())
+    if not candidates:
+        return None
+    return max(candidates, key=lambda p: (p.stat().st_mtime, p.name))
+
+
 def ide_install() -> CommandActionReturn:
     """
     Install the VS Code extension.
@@ -247,15 +263,28 @@ def ide_install() -> CommandActionReturn:
                 message_type="warning",
             )
 
-        # Get extension path
-        extension_path = (
-            Path(__file__).parent.parent.parent.parent / "packages" / "vscode-joshu-companion"
-        )
+        extension_path = _get_extension_dir()
 
         if extension_path.exists():
-            # Install from local path
+            vsix_path = _find_extension_vsix(extension_path)
+            if vsix_path is None:
+                return MessageActionReturn(
+                    message=(
+                        "No packaged .vsix extension found in "
+                        f"{extension_path} (or {extension_path / 'dist'}).\n\n"
+                        "VS Code cannot install directly from the raw source directory. "
+                        "Package the extension first:\n"
+                        f"  cd {extension_path}\n"
+                        "  npm install && npx vsce package\n\n"
+                        "Then re-run `joshu ide install` or install the generated .vsix directly:\n"
+                        f"  {vscode_cli} --install-extension <path-to-joshu-ide-companion.vsix>"
+                    ),
+                    message_type="warning",
+                    metadata={"extension_dir": str(extension_path)},
+                )
+
             result = subprocess.run(
-                [vscode_cli, "--install-extension", str(extension_path)],
+                [vscode_cli, "--install-extension", str(vsix_path)],
                 capture_output=True,
                 text=True,
                 timeout=60,
@@ -263,9 +292,10 @@ def ide_install() -> CommandActionReturn:
 
             if result.returncode == 0:
                 return MessageActionReturn(
-                    message="✓ Joshu IDE Companion extension installed!\n\n"
+                    message=f"✓ Joshu IDE Companion extension installed ({vsix_path.name})!\n\n"
                     "Restart VS Code to activate.",
                     message_type="success",
+                    metadata={"vsix": str(vsix_path)},
                 )
             else:
                 stderr_msg = result.stderr if isinstance(result.stderr, str) else str(result.stderr)

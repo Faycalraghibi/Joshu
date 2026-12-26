@@ -164,11 +164,9 @@ def _spawn(job: Job) -> int:
         kwargs["creationflags"] = flags | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     else:
         kwargs["start_new_session"] = True
-    import joshu
-
     # The child imports the same Joshu, wherever it was loaded from (a relative
     # PYTHONPATH wouldn't hold from the worktree)
-    package_root = str(Path(joshu.__file__).resolve().parents[1])
+    package_root = str(Path(__file__).resolve().parents[2])
     paths = [package_root, *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONPATH": os.pathsep.join(paths)}
     process = subprocess.Popen(

@@ -13,6 +13,7 @@ Key principles:
 from __future__ import annotations
 
 import logging
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Generator, List, Optional
@@ -31,15 +32,13 @@ logger = logging.getLogger(__name__)
 
 # Project descriptor filename
 PROJECT_DESCRIPTOR = "AGENTS.md"
+GIT_TIMEOUT = 15
 
 
 @dataclass
 class GitService:
     """
-    Interface for Git operations.
-
-    This is a stub interface - actual Git operations
-    would be implemented by the caller.
+    Interface for Git operations in a project workspace.
 
     Attributes:
         project_root: Root directory of the project
@@ -47,20 +46,50 @@ class GitService:
 
     project_root: Path
 
+    def _run_git(self, *args: str) -> Optional[subprocess.CompletedProcess[str]]:
+        """Execute a git command inside project_root without a shell."""
+        if not self.project_root.exists():
+            return None
+        try:
+            return subprocess.run(
+                ["git", *args],
+                cwd=self.project_root,
+                capture_output=True,
+                text=True,
+                timeout=GIT_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            logger.warning(f"Git command {args} failed in {self.project_root}: {e}")
+            return None
+
     def get_current_commit(self) -> Optional[str]:
         """Get current commit hash."""
-        # Stub - actual implementation would call git
-        return None
+        result = self._run_git("rev-parse", "HEAD")
+        if result is None or result.returncode != 0:
+            return None
+        commit = result.stdout.strip()
+        return commit or None
 
     def checkout_commit(self, commit_hash: str) -> bool:
-        """Checkout a specific commit."""
-        # Stub - actual implementation would call git
-        return False
+        """Checkout a specific commit after validating it resolves to a commit."""
+        ref = commit_hash.strip()
+        if not ref or ref.startswith("-"):
+            return False
+        resolved = self._run_git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+        if resolved is None or resolved.returncode != 0:
+            return False
+        sha = resolved.stdout.strip()
+        if not sha:
+            return False
+        result = self._run_git("checkout", "--quiet", sha)
+        return result is not None and result.returncode == 0
 
     def has_uncommitted_changes(self) -> bool:
         """Check for uncommitted changes."""
-        # Stub
-        return False
+        result = self._run_git("status", "--porcelain")
+        if result is None or result.returncode != 0:
+            return False
+        return bool(result.stdout.strip())
 
 
 @dataclass

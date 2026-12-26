@@ -148,10 +148,6 @@ class _SubagentEvents(AgentEvents):
 class AgentDelegationMixin(_AgentMixinBase):
     """Sub-agent spawning, background tasks, git worktree edits, and teammate orchestration."""
 
-    if TYPE_CHECKING:
-        cost: CostTracker
-        team_name: str
-
     def run_subagent(self, name: str, task: str) -> str:
         """
         Run a sub-agent the user picked (/subagent): `research` (read-only),

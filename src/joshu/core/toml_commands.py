@@ -110,13 +110,15 @@ def parse_toml_command(file_path: Path, extension_name: str = "") -> Optional[TO
             return None
 
         name = file_path.stem
+        raw_shell = cmd_data.get("shell")
+        raw_args = cmd_data.get("args")
 
         return TOMLCommand(
             name=name,
-            description=cmd_data.get("description", ""),
-            prompt=cmd_data.get("prompt", ""),
-            shell=cmd_data.get("shell"),
-            args=cmd_data.get("args", {}),
+            description=str(cmd_data.get("description") or ""),
+            prompt=str(cmd_data.get("prompt") or ""),
+            shell=str(raw_shell) if raw_shell is not None else None,
+            args=raw_args if isinstance(raw_args, dict) else {},
             extension_name=extension_name,
             file_path=file_path,
         )

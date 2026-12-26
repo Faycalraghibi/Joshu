@@ -376,6 +376,7 @@ async def execute_command(
 
     from joshu.a2a.commands.registry import get_command_registry
     from joshu.a2a.commands.types import CommandContext
+    from joshu.commands.handlers import GitService
 
     registry = get_command_registry()
     command = registry.get(request.command)
@@ -395,6 +396,7 @@ async def execute_command(
         config={},  # Could load from config file
         event_bus=get_event_bus(),
         executor=get_agent_executor(),
+        git_service=GitService(project_root=workspace_path),
         task_id=task_id,
     )
 

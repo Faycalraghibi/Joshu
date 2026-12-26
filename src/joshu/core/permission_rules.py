@@ -179,11 +179,17 @@ class PermissionRules:
         return None
 
     def asks(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
-        """The first ask rule matching the call, or any part of a chained shell command."""
+        """
+        The first ask rule matching the call, or any part of a chained shell
+        command. A patch asks when any of its files is matched by an apply_patch
+        or a write_file rule.
+        """
+        names = [tool_name, "write_file"] if tool_name == PATCH_TOOL else [tool_name]
         for args in [arguments, *_command_part_arguments(tool_name, arguments)]:
-            rule = next((r for r in self.ask if r.matches(tool_name, args)), None)
-            if rule is not None:
-                return rule
+            for name in names:
+                rule = next((r for r in self.ask if r.matches(name, args)), None)
+                if rule is not None:
+                    return rule
         return None
 
     def allows(self, tool_name: str, arguments: Dict[str, Any]) -> Optional[PermissionRule]:
