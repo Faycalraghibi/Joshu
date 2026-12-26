@@ -171,10 +171,6 @@ class AgentModelConfig:
         return True
 
 
-# Alias for backward compatibility with the interface spec
-ModelConfig = AgentModelConfig
-
-
 @dataclass
 class RunConfig:
     """

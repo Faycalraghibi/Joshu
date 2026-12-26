@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 
 @dataclass(frozen=True)
@@ -50,13 +50,19 @@ BUILTIN_STYLES: Dict[str, OutputStyle] = {
 DEFAULT_STYLE = "default"
 
 
-def style_dirs(cwd: Optional[Path] = None) -> list:
+def style_dirs(cwd: Optional[Path] = None) -> List[Path]:
+    """Directories searched for custom output styles, highest priority first."""
+    from joshu.core.instructions import find_repo_root
     from joshu.core.paths import joshu_home
     from joshu.core.plugins import plugin_dirs
 
-    cwd = cwd or Path.cwd()
+    cwd = (cwd or Path.cwd()).resolve()
+    roots: List[Path] = [cwd]
+    repo = find_repo_root(cwd)
+    if repo is not None and repo != cwd:
+        roots.append(repo)
     return [
-        cwd / ".joshu" / "output-styles",
+        *(root / ".joshu" / "output-styles" for root in roots),
         joshu_home() / "output-styles",
         *plugin_dirs("output-styles"),
     ]

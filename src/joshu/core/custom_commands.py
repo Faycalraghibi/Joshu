@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
 from joshu.core.frontmatter import parse_frontmatter
-from joshu.extensions.commands import PLACEHOLDER_PATTERN, parse_toml_command
+from joshu.core.toml_commands import PLACEHOLDER_PATTERN, parse_toml_command
 
 logger = logging.getLogger(__name__)
 
@@ -81,12 +81,20 @@ class CustomCommand:
 def command_dirs(cwd: Optional[Path] = None) -> List[Path]:
     """Directories searched for commands, lowest priority first."""
     from joshu.core.claude_compat import claude_project_files
+    from joshu.core.instructions import find_repo_root
     from joshu.core.paths import joshu_home
     from joshu.core.plugins import plugin_dirs
 
-    cwd = cwd or Path.cwd()
-    claude = [cwd / ".claude" / "commands"] if claude_project_files() else []
-    return [*plugin_dirs("commands"), joshu_home() / "commands", *claude, cwd / COMMANDS_SUBDIR]
+    cwd = (cwd or Path.cwd()).resolve()
+    repo = find_repo_root(cwd)
+    roots: List[Path] = [repo, cwd] if repo is not None and repo != cwd else [cwd]
+    include_claude = claude_project_files()
+    project_dirs: List[Path] = []
+    for root in roots:
+        if include_claude:
+            project_dirs.append(root / ".claude" / "commands")
+        project_dirs.append(root / COMMANDS_SUBDIR)
+    return [*plugin_dirs("commands"), joshu_home() / "commands", *project_dirs]
 
 
 def discover_commands(cwd: Optional[Path] = None) -> Dict[str, CustomCommand]:
