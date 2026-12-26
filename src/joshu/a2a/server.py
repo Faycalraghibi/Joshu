@@ -253,7 +253,7 @@ async def get_all_tasks_metadata() -> List[Dict[str, Any]]:
     executor = get_agent_executor()
 
     tasks_metadata = []
-    for task_id in executor._active_tasks:
+    for task_id in executor.list_active_tasks():
         try:
             metadata = executor.get_task_metadata(task_id)
             tasks_metadata.append(metadata)

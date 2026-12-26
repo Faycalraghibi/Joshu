@@ -261,13 +261,10 @@ class ConfigCommands:
             value = self.config_manager.get(key)
             self.interactive_mode._show_message(f"{key}: {value}")
         else:
-            key, value = parts[1], parts[2]
-            if value.lower() in ("true", "false"):
-                value = value.lower() == "true"
-            elif value.isdigit():
-                value = int(value)
-            elif value.replace(".", "", 1).isdigit():
-                value = float(value)
+            from joshu.ui.presenters import coerce_config_value
+
+            key, raw_value = parts[1], parts[2]
+            value = coerce_config_value(raw_value)
 
             if self.config_manager.set(key, value):
                 self.config_manager.save_config()
@@ -452,13 +449,13 @@ class ConfigCommands:
         current = dict(self.config_manager.get("shell_sandbox") or {})
         mode = arg.strip().lower()
         if not mode:
+            from joshu.ui.presenters import check_line
+
             console.print(f"Shell sandbox: {current.get('mode', 'off')}", highlight=False)
             for backend in ("bubblewrap", "seatbelt", "docker"):
                 available = backend_available(backend)
                 console.print(
-                    f"  {'✓' if available else '✗'} {backend}"
-                    + ("" if available else "  (not available here)"),
-                    highlight=False,
+                    check_line(available, backend, "" if available else "(not available here)")
                 )
             console.print(f"Set it with /sandbox <{'|'.join(MODES)}>.", highlight=False)
             return True

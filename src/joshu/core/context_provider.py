@@ -7,7 +7,6 @@ import queue
 import threading
 import time
 import uuid
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -22,7 +21,6 @@ from .memory import MemoryStore
 from .storage import (
     EntryType,
     JsonFileStorage,
-    QueryFilter,
     StorageBackend,
     StorageEntry,
 )
@@ -37,16 +35,6 @@ ATTENTION_AVAILABLE = (
     importlib.util.find_spec("sentence_transformers") is not None
     and importlib.util.find_spec("sklearn") is not None
 )
-
-
-@dataclass
-class ContextEntry:
-    """Represents a single entry in the context."""
-
-    role: str
-    content: str
-    timestamp: Optional[float] = None
-    metadata: Optional[Dict[str, Any]] = None
 
 
 class ContextProvider:
@@ -141,29 +129,6 @@ class ContextProvider:
         self.project_system_prompt: str = load_project_system_prompt()
         if self.project_system_prompt:
             logger.info("Loaded project-level system prompt from joshu.md")
-
-    def _load_conversation_history(self) -> None:
-        """Load conversation history from storage backend."""
-        try:
-            filter = QueryFilter(
-                entry_type=EntryType.CONVERSATION,
-                limit=self.max_history,
-                session_id=self.session_id,
-            )
-            entries = self.storage.query_entries(filter)
-
-            # Convert storage entries to conversation context messages
-            for entry in entries:
-                self.conversation_context.add(
-                    role=entry.data["role"],
-                    content=entry.data["content"],
-                    timestamp=entry.timestamp,
-                    metadata=entry.metadata,
-                )
-
-            logger.debug(f"Loaded {len(entries)} conversation entries from storage")
-        except Exception as e:
-            logger.warning(f"Failed to load conversation history from storage: {e}")
 
     def _create_new_session_id(self) -> str:
         """

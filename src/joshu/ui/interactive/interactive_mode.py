@@ -97,7 +97,8 @@ class InteractiveMode:
 
         self.max_history_entries = self.config_manager.get("history_limit", 1000)
 
-        self.context_provider = ContextProvider()
+        # Lazily instantiated when legacy features (/ask, /memory status|search|clear) are used.
+        self._context_provider: Optional[Any] = None
 
         self.prompt_history = JsonHistory(max_entries=self.max_history_entries)
         self._prompt_session: Optional[Any] = None
@@ -136,7 +137,7 @@ class InteractiveMode:
         self.command_history = []
         self.bash_history = []
 
-        self.ask_handler = AskModeHandler(self)
+        self._ask_handler: Optional[Any] = None
         # Tool-using agent for agent and plan modes, created on first use
         self.agent = None
         self.agent_ui = None
@@ -148,6 +149,28 @@ class InteractiveMode:
             self._init_prompt_toolkit()
 
         self._load_history()
+
+    @property
+    def context_provider(self) -> Any:
+        """Lazily create the legacy ContextProvider only when explicitly accessed."""
+        if self._context_provider is None:
+            self._context_provider = ContextProvider()
+        return self._context_provider
+
+    @context_provider.setter
+    def context_provider(self, value: Any) -> None:
+        self._context_provider = value
+
+    @property
+    def ask_handler(self) -> Any:
+        """Lazily create AskModeHandler so default agent sessions don't activate ContextProvider."""
+        if self._ask_handler is None:
+            self._ask_handler = AskModeHandler(self)
+        return self._ask_handler
+
+    @ask_handler.setter
+    def ask_handler(self, value: Any) -> None:
+        self._ask_handler = value
 
     def _init_prompt_toolkit(self):
         """Initialize prompt_toolkit components."""
@@ -258,8 +281,9 @@ class InteractiveMode:
 
         self._add_to_history(user_input)
 
-        if self.context_provider:
-            self.context_provider.add_to_history(
+        cp = self.context_provider if self.interaction_mode == "ask" else self._context_provider
+        if cp is not None:
+            cp.add_to_history(
                 "user",
                 user_input,
                 metadata={"mode": self.interaction_mode, "timestamp": time.time()},
@@ -366,13 +390,11 @@ class InteractiveMode:
         if self.agent.permissions.mode != mode:
             self.agent.set_mode(mode)
 
-        from joshu.core.file_refs import attach_file_refs
-        from joshu.core.images import ImageError, find_image_refs
-        from joshu.mcp.extras import with_resources
+        from joshu.core.images import ImageError
+        from joshu.ui.presenters import prepare_prompt_inputs
 
-        prompt, images = find_image_refs(user_input)
-        prompt = with_resources(prompt)
-        prompt, files = attach_file_refs(prompt)
+        prepared = prepare_prompt_inputs(user_input)
+        prompt, images, files = prepared.prompt, prepared.images, prepared.files
         names = [path.name for path in images] + files
         if names:
             self._show_message("Attached: " + ", ".join(names))
@@ -436,8 +458,8 @@ class InteractiveMode:
             self._update_context_level()
 
         self.agent_ui.print_footer(response)
-        if self.context_provider and response.text:
-            self.context_provider.add_to_history(
+        if self._context_provider is not None and response.text:
+            self._context_provider.add_to_history(
                 "assistant",
                 response.text,
                 metadata={"mode": self.interaction_mode, "timestamp": time.time()},

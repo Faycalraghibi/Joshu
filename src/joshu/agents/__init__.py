@@ -11,9 +11,9 @@ Markdown (see joshu.core.subagents, which loads them with load_agents_from_path)
 
 from joshu.agents.definitions import (
     AgentDefinition,
+    AgentModelConfig,
     FieldDefinition,
     InputConfig,
-    ModelConfig,
     OutputConfig,
     PromptConfig,
     RunConfig,
@@ -21,10 +21,7 @@ from joshu.agents.definitions import (
 )
 from joshu.agents.exceptions import (
     AgentError,
-    AgentNotFoundError,
-    AgentRegistrationError,
     AgentValidationError,
-    SchemaConversionError,
 )
 from joshu.agents.loader import (
     AgentLoader,
@@ -37,11 +34,11 @@ from joshu.agents.loader import (
 __all__ = [
     # Definitions
     "AgentDefinition",
+    "AgentModelConfig",
     "FieldDefinition",
     "InputConfig",
     "OutputConfig",
     "PromptConfig",
-    "ModelConfig",
     "RunConfig",
     "ToolConfig",
     # Loaders
@@ -53,7 +50,4 @@ __all__ = [
     # Exceptions
     "AgentError",
     "AgentValidationError",
-    "AgentRegistrationError",
-    "AgentNotFoundError",
-    "SchemaConversionError",
 ]

@@ -35,9 +35,16 @@ class MemoryStore:
         from .storage import QueryFilter
 
         try:
-            filter = QueryFilter(entry_type=EntryType.MEMORY)
+            filter = QueryFilter(entry_type=EntryType.MEMORY, limit=None)
             entries = self.storage.query_entries(filter)
-            self._cache = {entry.data["key"]: entry.data["value"] for entry in entries}
+            # query_entries returns newest-first; keep the most recent value per key
+            cache: Dict[str, str] = {}
+            for entry in entries:
+                key = entry.data.get("key")
+                value = entry.data.get("value")
+                if isinstance(key, str) and isinstance(value, str) and key not in cache:
+                    cache[key] = value
+            self._cache = cache
             logger.debug(f"Loaded {len(self._cache)} memory entries from storage")
         except Exception as e:
             logger.warning(f"Failed to load memory cache: {e}")
@@ -67,13 +74,28 @@ class MemoryStore:
         return None
 
     def set(self, key: str, value: str) -> None:
-        """Set a value in memory."""
+        """Set a value in memory, replacing any existing entries for the same key."""
         self._cache[key] = value
 
-        # Save to storage
+        # Save to storage (update existing entry in place and prune any duplicates)
         try:
+            from .storage import QueryFilter
+
+            filter = QueryFilter(entry_type=EntryType.MEMORY, limit=None)
+            existing = [
+                entry
+                for entry in self.storage.query_entries(filter)
+                if entry.data.get("key") == key
+            ]
+            if existing:
+                entry_id = existing[0].id
+                for duplicate in existing[1:]:
+                    self.storage.delete_entry(duplicate.id)
+            else:
+                entry_id = str(uuid.uuid4())
+
             entry = StorageEntry(
-                id=str(uuid.uuid4()),
+                id=entry_id,
                 type=EntryType.MEMORY,
                 data={"key": key, "value": value},
                 timestamp=time.time(),
@@ -88,15 +110,18 @@ class MemoryStore:
         if key in self._cache:
             del self._cache[key]
 
-        # Delete from storage
+        # Delete all matching entries from storage (including any legacy duplicates)
         try:
             from .storage import QueryFilter
 
             filter = QueryFilter(entry_type=EntryType.MEMORY, limit=None)
             entries = self.storage.query_entries(filter)
+            deleted = False
             for entry in entries:
                 if entry.data.get("key") == key:
-                    return self.storage.delete_entry(entry.id)
+                    if self.storage.delete_entry(entry.id):
+                        deleted = True
+            return deleted
         except Exception as e:
             logger.warning(f"Failed to delete memory entry from storage: {e}")
 

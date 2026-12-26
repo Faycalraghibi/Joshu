@@ -317,6 +317,8 @@ class ChatSession:
                 ChatMessage(
                     role=role,
                     content=msg_dict.get("content", ""),
+                    name=msg_dict.get("name"),
+                    tool_call_id=msg_dict.get("tool_call_id"),
                     tool_calls=msg_dict.get("tool_calls", []),
                 )
             )

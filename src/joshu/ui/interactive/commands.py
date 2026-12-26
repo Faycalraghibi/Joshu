@@ -5,12 +5,10 @@ from __future__ import annotations
 import os
 import platform
 import re
-import shutil
 import sys
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Optional
 
-from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
@@ -83,18 +81,7 @@ jobs:
 """
 
 
-def _check(ok: Optional[bool], text: str, detail: str = "") -> Text:
-    theme = current_theme()
-    if ok is True:
-        mark, color = "✓", theme.success
-    elif ok is False:
-        mark, color = "✗", theme.error
-    else:
-        mark, color = "!", theme.warning
-    line = Text.assemble((f"  {mark} ", style(color, "bold")), text)
-    if detail:
-        line.append(f"  {detail}", style="dim")
-    return line
+_UNSET = object()
 
 
 def pick_rewind(requests: List[str]) -> int:
@@ -192,10 +179,21 @@ def release_notes(version: str, sections: int = 2) -> Optional[str]:
 class CommandHandler(SessionCommands, ConfigCommands, RuntimeCommands):
     """Handler for interactive slash commands."""
 
-    def __init__(self, interactive_mode):
+    def __init__(self, interactive_mode: Any) -> None:
         self.interactive_mode = interactive_mode
-        self.context_provider = interactive_mode.context_provider
+        self._context_provider_override: Any = _UNSET
         self.config_manager = interactive_mode.config_manager
+
+    @property
+    def context_provider(self) -> Any:
+        """Delegate lazily so initializing CommandHandler doesn't instantiate ContextProvider."""
+        if self._context_provider_override is not _UNSET:
+            return self._context_provider_override
+        return self.interactive_mode.context_provider
+
+    @context_provider.setter
+    def context_provider(self, value: Any) -> None:
+        self._context_provider_override = value
 
     def handle_slash_command(self, command: str) -> bool:
         """Run a slash command. Returns False when the session should end (/exit)."""
@@ -262,125 +260,29 @@ class CommandHandler(SessionCommands, ConfigCommands, RuntimeCommands):
 
     def cmd_status(self, arg: str = "") -> bool:
         from joshu import __version__
-        from joshu.core.auto_memory import list_memories
-        from joshu.core.instructions import instruction_files
-        from joshu.core.providers import DEFAULT_PROVIDER
+        from joshu.ui.presenters import render_status
 
         mode = self.interactive_mode
         agent = mode.agent
-        config = self.config_manager
-        theme = current_theme()
-
-        rows = [
-            ("Version", f"{__version__} (Python {platform.python_version()})"),
-            ("Directory", str(Path.cwd())),
-            ("Session", getattr(agent, "session_id", None) or "not started"),
-            ("Provider", str(config.get("provider") or DEFAULT_PROVIDER)),
-            ("Model", mode.model_label() or "-"),
-            ("Mode", mode.current_mode().replace("_", " ")),
-            ("Theme", theme.name),
-        ]
-        files = [str(p) for p in instruction_files(Path.cwd())]
-        rows.append(("Instructions", "\n".join(files) if files else "none (run /init)"))
-        rows.append(
-            (
-                "Memory",
-                f"{len(list_memories('project'))} project, {len(list_memories('user'))} user",
-            )
-        )
-        rows.append(("Skills", str(len(getattr(agent, "skills", {}) or self._skills()))))
-        rows.append(("MCP servers", str(len(self._mcp_status()))))
-        layers = getattr(config, "layers", []) or []
-        rows.append(("Config", "\n".join(f"{name}: {path}" for name, path in layers) or "-"))
-
-        table = Table.grid(padding=(0, 2))
-        table.add_column(style="dim", no_wrap=True)
-        table.add_column()
-        for key, value in rows:
-            table.add_row(Text(key), Text(str(value)))
-        _console().print(
-            Panel(table, title=f"{GLYPH} Joshu status", border_style=style(theme.accent))
+        render_status(
+            _console(),
+            config=self.config_manager,
+            cwd=Path.cwd(),
+            version_text=f"{__version__} (Python {platform.python_version()})",
+            directory=str(Path.cwd()),
+            session_id=getattr(agent, "session_id", None) or "not started",
+            model=mode.model_label() or "-",
+            mode=mode.current_mode(),
+            skills_count=len(getattr(agent, "skills", {}) or self._skills()),
+            mcp_count=len(self._mcp_status()),
         )
         return True
 
     def cmd_doctor(self, arg: str = "") -> bool:
-        from joshu.core.model_catalog import check_model, resolve_named_model
-        from joshu.core.providers import DEFAULT_PROVIDER, ProviderError, get_providers
+        from joshu.ui.presenters import render_doctor
 
-        console = _console()
-        config = self.config_manager
-        console.print(Text(f"{GLYPH} Checking your setup", style="bold"))
-
-        ok_python = sys.version_info >= (3, 10)
-        console.print(_check(ok_python, f"Python {platform.python_version()}"))
-
-        try:
-            providers = get_providers(config.get("providers") or {})
-        except ProviderError as e:
-            console.print(_check(False, "Provider configuration", str(e)))
-            return True
-        name = config.get("provider") or DEFAULT_PROVIDER
-        model = config.get("model")
-        named = resolve_named_model(model)
-        if named is not None:
-            name, model = named.provider, named.model
-        provider = providers.get(name)
-        if provider is None:
-            console.print(_check(False, f"Provider '{name}'", "unknown: see joshu providers"))
-            return True
-        missing = provider.missing_variables()
-        if missing:
-            console.print(
-                _check(False, f"Provider {name}", f"set {', '.join(missing)} ({provider.base_url})")
-            )
-            return True
-        console.print(_check(True, f"Provider {name}", provider.resolved_base_url()))
-
-        if provider.requires_key:
-            source = provider.api_key_env or "api_key in config"
-            if provider.api_key_command:
-                source += f" or `{provider.api_key_command}`"
-            has_key = provider.has_key_source()
-            console.print(_check(has_key, "API key", f"{source} {'set' if has_key else 'missing'}"))
-            if not has_key:
-                return True
-
-        model = model or provider.default_model
-        if not model:
-            console.print(_check(False, "Model", "none set: joshu use <model>"))
-            return True
-        with console.status(f"Checking {model}…"):
-            result = check_model(provider, model)
-        if not result.ok:
-            console.print(_check(False, f"Model {model}", result.error[:200]))
-        elif result.tool_call:
-            console.print(
-                _check(True, f"Model {model}", f"answers and calls tools ({result.seconds:.1f}s)")
-            )
-        else:
-            console.print(_check(None, f"Model {model}", "answers but didn't call the test tool"))
-
-        for tool, purpose in (
-            ("git", "version control"),
-            ("rg", "fast search"),
-            ("node", "JavaScript checks"),
-        ):
-            found = shutil.which(tool)
-            console.print(_check(True if found else None, tool, found or f"not found ({purpose})"))
-
-        from joshu.core.lsp import get_lsp_manager
-
-        for language, state in get_lsp_manager().status().items():
-            ok = True if state.startswith(("running", "available")) else None
-            console.print(_check(ok, f"Language server ({language})", state))
-
-        untrusted = getattr(config, "untrusted_project_config", None)
-        if untrusted is not None:
-            console.print(_check(None, "Project config", f"{untrusted} ignored: run joshu trust"))
-        managed = dict(getattr(config, "layers", [])).get("managed")
-        if managed is not None:
-            locked = ", ".join(config.locked_keys()) or "rules only"
-            console.print(_check(True, "Managed settings", f"{managed} (locked: {locked})"))
+        offline = arg.strip().lower() in ("--offline", "offline")
+        render_doctor(_console(), offline=offline, config=self.config_manager)
         return True
 
     def cmd_exit(self, arg: str = "") -> bool:

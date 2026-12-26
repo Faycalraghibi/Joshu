@@ -31,10 +31,10 @@ from joshu.a2a.events import (
 )
 from joshu.a2a.task import AgentSettings, Task, TaskState
 from joshu.a2a.task_store import TaskStore, get_task_store
-from joshu.core.tool_executor import ToolExecutor, get_tool_executor
-from joshu.core.tool_scheduler import ScheduledToolCall, ToolCallStatus
 
 logger = logging.getLogger(__name__)
+
+MAX_RETAINED_TASKS = 500
 
 
 class TaskNotFoundError(Exception):
@@ -55,8 +55,7 @@ class AgentExecutor:
 
     This class bridges A2A with existing Joshu components:
     - Creates and manages Task instances
-    - Delegates to CoreToolScheduler for tool scheduling
-    - Delegates to ToolExecutor for tool execution
+    - Delegates task execution to AgentTaskRunner
     - Publishes events via ExecutionEventBus
     - Persists state via TaskStore
 
@@ -77,8 +76,8 @@ class AgentExecutor:
         self,
         task_store: Optional[TaskStore] = None,
         event_bus: Optional[ExecutionEventBus] = None,
-        tool_executor: Optional[ToolExecutor] = None,
         client_factory: Optional[ClientFactory] = None,
+        max_retained_tasks: int = MAX_RETAINED_TASKS,
     ) -> None:
         """
         Initialize the executor.
@@ -86,17 +85,44 @@ class AgentExecutor:
         Args:
             task_store: TaskStore for persistence (defaults to global)
             event_bus: EventBus for streaming (defaults to global)
-            tool_executor: ToolExecutor for tool calls (defaults to global)
             client_factory: Builds the model client for a task's settings
                 (defaults to the configured provider)
+            max_retained_tasks: Maximum tasks retained in memory before oldest
+                terminal tasks are pruned
         """
         self._task_store = task_store or get_task_store()
         self._event_bus = event_bus or get_event_bus()
-        self._tool_executor = tool_executor or get_tool_executor()
         self._active_tasks: Dict[str, Task] = {}
         self._sequence_counters: Dict[str, int] = {}
         self._client_factory = client_factory or default_client_factory
         self._runners: Dict[str, AgentTaskRunner] = {}
+        self._max_retained_tasks = max(0, max_retained_tasks)
+
+    def list_active_tasks(self) -> List[str]:
+        """Return a snapshot of task IDs currently tracked in memory."""
+        return list(self._active_tasks.keys())
+
+    def _prune_terminal_tasks(self, exclude_task_id: Optional[str] = None) -> int:
+        """Prune oldest terminal tasks when in-memory tracking exceeds the limit."""
+        pruned = 0
+        if len(self._active_tasks) > self._max_retained_tasks:
+            excess = len(self._active_tasks) - self._max_retained_tasks
+            candidates = [
+                tid
+                for tid, task in self._active_tasks.items()
+                if tid != exclude_task_id and task.is_terminal
+            ]
+            for tid in candidates[:excess]:
+                self._active_tasks.pop(tid, None)
+                self._sequence_counters.pop(tid, None)
+                pruned += 1
+
+        if len(self._sequence_counters) > self._max_retained_tasks:
+            orphans = [tid for tid in self._sequence_counters if tid not in self._active_tasks]
+            for tid in orphans:
+                self._sequence_counters.pop(tid, None)
+
+        return pruned
 
     async def _publish(self, event: AgentExecutionEvent) -> AgentExecutionEvent:
         await self._event_bus.publish(event)
@@ -134,6 +160,7 @@ class AgentExecutor:
         self._active_tasks[task.task_id] = task
         self._task_store.save(task)
         self._sequence_counters[task.task_id] = 0
+        self._prune_terminal_tasks(exclude_task_id=task.task_id)
 
         logger.info(f"Created task {task.task_id}")
 
@@ -170,6 +197,7 @@ class AgentExecutor:
             raise TaskNotFoundError(f"Task not found: {task_id}")
 
         self._active_tasks[task_id] = task
+        self._prune_terminal_tasks(exclude_task_id=task_id)
         return task
 
     async def execute_task(self, task_id: str) -> AsyncIterator[AgentExecutionEvent]:
@@ -178,11 +206,9 @@ class AgentExecutor:
 
         This is the main execution loop that:
         1. Transitions task to WORKING
-        2. Processes scheduled tool calls
+        2. Runs the agent via AgentTaskRunner
         3. Handles confirmation flow
         4. Publishes events for each step
-
-        Uses existing ToolExecutor and CoreToolScheduler.
 
         Args:
             task_id: ID of task to execute
@@ -325,131 +351,7 @@ class AgentExecutor:
         finally:
             self._runners.pop(task_id, None)
             await self._event_bus.end_task(task_id)
-
-    async def _process_tool_calls(self, task: Task) -> AsyncIterator[AgentExecutionEvent]:
-        """
-        Process scheduled tool calls for a task.
-
-        Uses existing CoreToolScheduler and ToolExecutor.
-
-        Args:
-            task: The task to process
-
-        Yields:
-            Events for each tool call step
-        """
-        # Check for abort
-        if task.abort_controller and task.abort_controller.aborted:
-            raise asyncio.CancelledError("Task aborted")
-
-        # Get pending tool calls from scheduler
-        pending = task.scheduler.get_pending()
-
-        for scheduled_call in pending:
-            # Check if requires confirmation
-            if scheduled_call.requires_approval and scheduled_call.status == ToolCallStatus.PENDING:
-                # Emit confirmation request
-                async for event in self._request_confirmation(task, scheduled_call):
-                    yield event
-                continue
-
-            # Execute approved calls
-            if scheduled_call.status in (ToolCallStatus.APPROVED, ToolCallStatus.PENDING):
-                async for event in self._execute_tool_call(task, scheduled_call):
-                    yield event
-
-    async def _request_confirmation(
-        self, task: Task, scheduled_call: ScheduledToolCall
-    ) -> AsyncIterator[AgentExecutionEvent]:
-        """
-        Request user confirmation for a tool call.
-
-        Args:
-            task: The task
-            scheduled_call: The tool call awaiting confirmation
-
-        Yields:
-            Confirmation request event
-        """
-        task.request_input(scheduled_call.call_id)
-        self._task_store.save(task)
-
-        request = ConfirmationRequest(
-            call_id=scheduled_call.call_id,
-            tool_name=scheduled_call.tool_name,
-            description=f"Execute {scheduled_call.tool_name}?",
-            arguments=scheduled_call.arguments,
-        )
-
-        event = AgentExecutionEvent.confirmation(
-            task_id=task.task_id,
-            request=request,
-            sequence=self._next_sequence(task.task_id),
-        )
-        await self._event_bus.publish(event)
-        yield event
-
-    async def _execute_tool_call(
-        self, task: Task, scheduled_call: ScheduledToolCall
-    ) -> AsyncIterator[AgentExecutionEvent]:
-        """
-        Execute a tool call using existing ToolExecutor.
-
-        Args:
-            task: The task
-            scheduled_call: The tool call to execute
-
-        Yields:
-            Tool call and result events
-        """
-        # Emit tool call event
-        tool_event = ToolCallEvent(
-            tool_name=scheduled_call.tool_name,
-            arguments=scheduled_call.arguments,
-            call_id=scheduled_call.call_id,
-            status="executing",
-        )
-
-        event = AgentExecutionEvent.tool_call(
-            task_id=task.task_id,
-            tool_event=tool_event,
-            sequence=self._next_sequence(task.task_id),
-        )
-        await self._event_bus.publish(event)
-        yield event
-
-        # Execute via existing ToolExecutor
-        try:
-            result = self._tool_executor.execute_tool(
-                scheduled_call.tool_name,
-                scheduled_call.arguments,
-            )
-
-            if result["success"]:
-                scheduled_call.mark_completed(str(result["result"]))
-            else:
-                scheduled_call.mark_failed(result["error"] or "Unknown error")
-
-        except Exception as e:
-            scheduled_call.mark_failed(str(e))
-
-        # Emit result event
-        tool_event = ToolCallEvent(
-            tool_name=scheduled_call.tool_name,
-            arguments=scheduled_call.arguments,
-            call_id=scheduled_call.call_id,
-            status="completed" if scheduled_call.status == ToolCallStatus.COMPLETED else "failed",
-            result=scheduled_call.result,
-            error=scheduled_call.error,
-        )
-
-        result_event = AgentExecutionEvent.tool_call(
-            task_id=task.task_id,
-            tool_event=tool_event,
-            sequence=self._next_sequence(task.task_id),
-        )
-        await self._event_bus.publish(result_event)
-        yield result_event
+            self._prune_terminal_tasks()
 
     async def cancel_task(self, task_id: str, reason: str = "Canceled by user") -> bool:
         """
@@ -485,6 +387,7 @@ class AgentExecutor:
         )
         await self._event_bus.publish(event)
         await self._event_bus.end_task(task_id)
+        self._prune_terminal_tasks()
 
         logger.info(f"Canceled task {task_id}: {reason}")
         return True

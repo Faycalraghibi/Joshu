@@ -7,18 +7,17 @@ from joshu.core.config import get_config_manager
 logger = logging.getLogger(__name__)
 
 
-def initialize_context(with_context: bool = True) -> tuple:
+def initialize_context(with_context: bool = False) -> tuple:
     """
-    Initialize configuration and (optionally) context provider.
+    Initialize configuration and environment credentials for CLI commands.
 
     Args:
-        with_context: When False, skip constructing ContextProvider and
-            querying detailed system info (used by CLI subcommands that don't
-            need conversation context).
+        with_context: Deprecated no-op parameter retained for caller compatibility.
 
     Returns:
-        tuple: (config_manager, context_provider, current_model)
+        tuple: (config_manager, None, current_model)
     """
+    del with_context
     from joshu.core.credentials import load_environment
 
     load_environment()  # the project's .env, then /login keys
@@ -26,16 +25,7 @@ def initialize_context(with_context: bool = True) -> tuple:
     config_manager = get_config_manager()
     current_model = config_manager.get("model")
 
-    context_provider = None
-    if with_context:
-        from joshu.core.context_provider import ContextProvider
-        from joshu.tools.system_info import get_detailed_system_info
-
-        context_provider = ContextProvider()
-        system_info = get_detailed_system_info()
-        context_provider.set_system_info(system_info)
-
-    return config_manager, context_provider, current_model
+    return config_manager, None, current_model
 
 
 def setup_logging(verbose: bool = False) -> None:
