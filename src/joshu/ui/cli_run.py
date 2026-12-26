@@ -8,21 +8,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 import typer
 from rich.console import Console
 
-
-def _error_console(
-    output_format: str = "text",
-    input_format: str = "text",
-    output_schema: Any = None,
-    fallback: Optional[Console] = None,
-) -> Console:
-    """Return a stderr console in structured/JSON modes so stdout stays strictly pure."""
-    if (
-        output_format in ("json", "stream-json")
-        or input_format == "stream-json"
-        or output_schema is not None
-    ):
-        return Console(stderr=True)
-    return fallback if fallback is not None else Console(stderr=True)
+from joshu.ui import display
 
 
 def _restore_session(agent: Any, resume: Optional[str], continue_last: bool) -> bool:
@@ -33,7 +19,7 @@ def _restore_session(agent: Any, resume: Optional[str], continue_last: bool) -> 
     """
     from joshu.core.sessions import SessionError, latest_session, load_session
 
-    err = Console(stderr=True)
+    err = display.err_console()
     if resume:
         try:
             agent.restore(load_session(resume))
@@ -197,17 +183,12 @@ def execute_agent_prompt(
 
     from .agent_ui import create_console_agent
 
-    out_console = console if console is not None else Console()
     restore_fn = restore_session_fn if restore_session_fn is not None else _restore_session
 
     try:
         mode = PermissionMode.from_string(permission_mode) if permission_mode else None
     except ValueError as e:
-        _error_console(
-            output_format=output_format,
-            output_schema=output_schema,
-            fallback=out_console,
-        ).print(f"[red]{e}[/red]")
+        display.err_console().print(f"[red]{e}[/red]")
         return 2
 
     # Approvals need a person at the terminal
@@ -235,7 +216,7 @@ def execute_agent_prompt(
 
             expanded = expand_slash_command(prompt, agent.permissions)
             if expanded is None:
-                Console(stderr=True).print(
+                display.err_console().print(
                     f"[red]Unknown command {prompt.split()[0]}.[/red] "
                     "Custom commands live in .joshu/commands/ or ~/.joshu/commands/."
                 )
@@ -245,7 +226,7 @@ def execute_agent_prompt(
         try:
             prepared = prepare_prompt_inputs(prompt, images=images, validate_images=True)
         except ImageError as e:
-            Console(stderr=True).print(f"[red]{e}[/red]")
+            display.err_console().print(f"[red]{e}[/red]")
             return 2
         prompt = prepared.prompt
         attached = prepared.images
@@ -268,10 +249,10 @@ def execute_agent_prompt(
                 response = agent.run(repair_instruction(schema_errors))
                 structured, schema_errors = parse_structured(response.text, output_schema)
     except LLMError as e:
-        Console(stderr=True).print(f"[red]Model error:[/red] {e}")
+        display.err_console().print(f"[red]Model error:[/red] {e}")
         return 1
     except KeyboardInterrupt:
-        Console(stderr=True).print("\nInterrupted.")
+        display.err_console().print("\nInterrupted.")
         return 130
     finally:
         if ui is not None:
@@ -281,7 +262,7 @@ def execute_agent_prompt(
 
     if schema_errors:
         listed = "\n".join(f"  {e}" for e in schema_errors[:10])
-        Console(stderr=True).print(
+        display.err_console().print(
             f"[red]The final answer doesn't match the output schema:[/red]\n{listed}"
         )
     if output_format == "json":
@@ -349,7 +330,7 @@ def run_command(
         if max_turns is not None and max_turns < 1:
             raise RunOptionError("--max-turns must be at least 1")
     except RunOptionError as e:
-        Console(stderr=True).print(f"[red]{e}[/red]")
+        display.err_console().print(f"[red]{e}[/red]")
         raise typer.Exit(code=2)
 
     agent_options: Dict[str, Any] = {
@@ -384,12 +365,7 @@ def run_command(
         if max_request_tokens is not None:
             limits.set("max_request_tokens", int(max_request_tokens))
 
-    err_console = _error_console(
-        output_format=output_format,
-        input_format=input_format,
-        output_schema=output_schema,
-        fallback=console,
-    )
+    err_console = display.err_console()
 
     if effort is not None:
         from joshu.core.config import get_config_manager
@@ -407,14 +383,12 @@ def run_command(
         from joshu.core.structured_output import SchemaError, load_schema
 
         if streaming or interactive:
-            Console(stderr=True).print(
-                "[red]--output-schema works with text or json output only.[/red]"
-            )
+            err_console.print("[red]--output-schema works with text or json output only.[/red]")
             raise typer.Exit(code=2)
         try:
             schema = load_schema(output_schema)
         except SchemaError as e:
-            Console(stderr=True).print(f"[red]{e}[/red]")
+            err_console.print(f"[red]{e}[/red]")
             raise typer.Exit(code=2)
         headless = True
 

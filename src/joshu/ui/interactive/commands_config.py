@@ -12,22 +12,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from joshu.ui.cli_skills import SkillCommands
+from joshu.ui.cli_skills import pick_skills as _pick_skills
 from joshu.ui.interactive.command_registry import get_console as _console
 from joshu.ui.menu import can_show_menu
 from joshu.ui.theme import THEMES, current_theme, style
-
-
-def _run_terminal_prompt(func):
-    """Run a blocking terminal prompt inside ResponsiveTUI's in_terminal() when active."""
-    try:
-        from joshu.ui.interactive.tui import active_tui
-
-        tui = active_tui()
-    except Exception:
-        tui = None
-    if tui is not None:
-        return tui.run_in_terminal(func)
-    return func()
 
 
 def _confirm(question: str, default: bool) -> bool:
@@ -40,22 +29,15 @@ def _confirm(question: str, default: bool) -> bool:
     except MenuUnavailable:
         prompt_text = f"{question} [{'Y/n' if default else 'y/N'}] "
         try:
-            answer = _run_terminal_prompt(lambda: input(prompt_text)).strip().lower()
+            try:
+                from joshu.ui.interactive.tui import run_in_terminal_if_tui
+            except ImportError:
+                answer = input(prompt_text).strip().lower()
+            else:
+                answer = run_in_terminal_if_tui(lambda: input(prompt_text)).strip().lower()
         except EOFError:
             return False
         return default if not answer else answer in ("y", "yes")
-
-
-def _pick_skills(names: List[str]) -> List[str]:
-    """Menu for a source with several skills: one of them, or all."""
-    from joshu.ui.menu import MenuUnavailable, menu
-
-    options = [((name,), name) for name in names] + [(tuple(names), f"All {len(names)} skills")]
-    options.append(((), "Cancel"))
-    try:
-        return list(menu("Which skill should be installed?", options, cancel=()))
-    except (EOFError, KeyboardInterrupt, MenuUnavailable):
-        return []
 
 
 def _preview_theme(name: str) -> None:
@@ -172,7 +154,9 @@ class ConfigCommands:
         try:
             from prompt_toolkit import prompt as ask
 
-            key = _run_terminal_prompt(
+            from joshu.ui.interactive.tui import run_in_terminal_if_tui
+
+            key = run_in_terminal_if_tui(
                 lambda: ask(f"{provider.name} API key ({variable}): ", is_password=True)
             ).strip()
         except (EOFError, KeyboardInterrupt):
@@ -629,61 +613,33 @@ class ConfigCommands:
             return self.handle_skill_remove(rest)
         return self.handle_skills_list()
 
+    def _skill_commands(self) -> SkillCommands:
+        return SkillCommands(
+            self.interactive_mode._show_message,
+            pick=_pick_skills if can_show_menu() else None,
+            slash_style=True,
+        )
+
     def handle_skills_list(self) -> bool:
         """List available skills."""
-        from joshu.core.skills import discover_skills, skill_dirs
-
-        skills = discover_skills()
-        if not skills:
-            dirs = ", ".join(str(d) for d, _ in skill_dirs())
-            self.interactive_mode._show_message(
-                f"No skills. Add <name>/SKILL.md (with a name and description) to one of: {dirs}"
-            )
-            return True
-        lines = ["Skills (the agent loads one when a task matches; /<name> runs it):"]
-        for name, skill in sorted(skills.items()):
-            scope = skill.scope if skill.model_invocable else f"{skill.scope}, /{name} only"
-            lines.append(f"  /{name:<16} {skill.description}  [{scope}]")
-        self.interactive_mode._show_message("\n".join(lines))
+        self._skill_commands().list()
         return True
 
     def handle_skill_add(self, text: str) -> bool:
         """/skills add <source> [--skill name] [-g]: download skills and install them."""
-        from joshu.core.skill_install import (
-            SkillInstallError,
-            describe,
-            install_skills,
-            parse_add_command,
-        )
-
-        show = self.interactive_mode._show_message
-        try:
-            request = parse_add_command(text)
-            show(f"Fetching skills from {request.source}...")
-            result = install_skills(request, pick=_pick_skills if can_show_menu() else None)
-        except SkillInstallError as e:
-            show(str(e))
-            return True
-        show(describe(result, request))
-        self._skills_changed()
+        if self._skill_commands().add_text(text):
+            self._skills_changed()
         return True
 
     def handle_skill_remove(self, text: str) -> bool:
         """/skills remove <name> [-g]"""
-        from joshu.core.skill_install import SkillInstallError, remove_skill
-
         words = text.split()
         names = [w for w in words if not w.startswith("-")]
         if len(names) != 1:
             self.interactive_mode._show_message("Usage: /skills remove <name> [-g]")
             return True
-        try:
-            path = remove_skill(names[0], global_=bool({"-g", "--global"} & set(words)))
-        except SkillInstallError as e:
-            self.interactive_mode._show_message(str(e))
-            return True
-        self.interactive_mode._show_message(f"Removed skill '{names[0]}' ({path})")
-        self._skills_changed()
+        if self._skill_commands().remove(names[0], global_=bool({"-g", "--global"} & set(words))):
+            self._skills_changed()
         return True
 
     def _skills_changed(self) -> None:

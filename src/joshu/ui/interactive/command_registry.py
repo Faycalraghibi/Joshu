@@ -199,7 +199,7 @@ def all_names() -> List[str]:
 
 
 def get_console():
-    """Return the active Rich console, reading display.console dynamically for ResponsiveTUI."""
+    """Return the active Rich console via joshu.ui.display.get_console()."""
     from joshu.ui import display
 
-    return display.console
+    return display.get_console()

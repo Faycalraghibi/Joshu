@@ -326,6 +326,8 @@ class InteractiveMode:
                 sandbox=self.sandbox,
                 wait_for_mcp=False,
                 console=tui_console,
+                queued_messages_fn=lambda: list(self.queued),
+                input_hint_fn=self._mode_hint,
             )
             if tui is not None and hasattr(self.agent_ui, "set_external_live"):
                 self.agent_ui.set_external_live(tui.invalidate)
@@ -427,12 +429,6 @@ class InteractiveMode:
             )
         )
         self.type_ahead = ""
-        from joshu.ui import agent_ui as agent_ui_module
-
-        prev_queued_messages = agent_ui_module.queued_messages
-        prev_input_hint = agent_ui_module.input_hint
-        agent_ui_module.queued_messages = lambda: list(self.queued)
-        agent_ui_module.input_hint = self._mode_hint
         try:
             if listener is not None:
                 with listener:
@@ -449,8 +445,6 @@ class InteractiveMode:
             self._show_message(f"Model error: {e}")
             return True
         finally:
-            agent_ui_module.queued_messages = prev_queued_messages
-            agent_ui_module.input_hint = prev_input_hint
             if listener is not None:
                 self.type_ahead = listener.typed
             self.agent_ui.end_request()

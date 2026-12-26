@@ -176,6 +176,45 @@ See [Configuration](configuration.md).
 
 ---
 
+### status
+
+Show Joshu version, provider, model, permission mode, theme, instruction files, memory, skills, and loaded configuration layers:
+
+```bash
+joshu status
+```
+
+---
+
+### doctor
+
+Check Python, provider configuration, API key, live model connectivity (including a tool-calling check), external tools (`git`, `rg`, `node`), language servers, and project/managed settings:
+
+```bash
+joshu doctor
+joshu doctor --offline     # skip the live model connectivity check
+```
+
+---
+
+### ide
+
+Manage IDE / VS Code companion integration:
+
+```bash
+joshu ide status                                       # show IDE server connection status
+joshu ide context                                      # display current IDE editor context
+joshu ide enable [--workspace <path>]                  # enable integration and start the local IDE server
+joshu ide disable                                      # disable integration and stop the local IDE server
+joshu ide install                                      # install the Joshu VS Code companion extension
+joshu ide start [--workspace <path>] [--host 127.0.0.1] [--port 0]
+joshu ide serve [--workspace <path>] [--host 127.0.0.1] [--port 0]  # run IDE server in the foreground
+```
+
+See [IDE Integration](ide-integration.md).
+
+---
+
 ### search
 
 Search the web:

@@ -509,10 +509,9 @@ def test_run_agent_restores_agent_ui_globals_in_finally(tmp_path, monkeypatch, s
         else:
             assert mode._run_agent("hello") is True
 
-    # During the run, the hooks were wired to this InteractiveMode instance
-    assert observed["queued"] is not sentinel_queued
-    assert observed["hint"] == mode._mode_hint
-    # After the run (success or exception), the module globals are restored
+    # _run_agent no longer monkey-patches module globals (callbacks are wired on ConsoleAgentUI)
+    assert observed["queued"] is sentinel_queued
+    assert observed["hint"] is sentinel_hint
     assert agent_ui_module.queued_messages is sentinel_queued
     assert agent_ui_module.input_hint is sentinel_hint
 

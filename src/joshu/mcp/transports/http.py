@@ -30,7 +30,7 @@ from urllib.parse import urljoin
 
 import httpx
 
-from joshu import __version__
+from joshu._version import __version__
 from joshu.core.env_expand import expand_variables as expand_variables
 from joshu.mcp.exceptions import (
     MCPConnectionError,

@@ -11,11 +11,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rich.console import Console, Group
 from rich.live import Live
-from rich.markdown import Markdown
+from rich.markdown import Markdown as Markdown
 from rich.markup import escape
 from rich.padding import Padding
 from rich.panel import Panel
-from rich.segment import Segment
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
@@ -48,7 +47,21 @@ from joshu.ui.diff_render import _file_link as _file_link
 from joshu.ui.diff_render import _relative as _relative
 from joshu.ui.diff_render import new_file_diff as new_file_diff
 from joshu.ui.diff_render import render_diff as render_diff
-from joshu.ui.theme import GLYPH, SPINNER_FRAMES, current_theme, style
+from joshu.ui.stream_view import QUEUED_SHOWN as QUEUED_SHOWN
+from joshu.ui.stream_view import _elapsed as _elapsed
+from joshu.ui.stream_view import _has_open_code_fence as _has_open_code_fence
+from joshu.ui.stream_view import _one_line as _one_line
+from joshu.ui.stream_view import _running_shells as _running_shells
+from joshu.ui.stream_view import _short as _short
+from joshu.ui.stream_view import _StreamView as _StreamView
+from joshu.ui.stream_view import _Trimmed as _Trimmed
+from joshu.ui.stream_view import _Working as _Working
+from joshu.ui.stream_view import input_box as input_box
+from joshu.ui.stream_view import input_hint as input_hint
+from joshu.ui.stream_view import queued_messages as queued_messages
+from joshu.ui.stream_view import split_complete_blocks as split_complete_blocks
+from joshu.ui.stream_view import terminal_safe as terminal_safe
+from joshu.ui.theme import GLYPH, current_theme, style
 
 # Argument shown next to the tool name, per tool
 _SUMMARY_KEYS: Dict[str, Optional[str]] = {
@@ -126,15 +139,6 @@ _ACTIVITY = {
 }
 
 
-def _running_shells() -> int:
-    try:
-        from joshu.tools.shell_tool import running_background_count
-
-        return running_background_count()
-    except Exception:
-        return 0
-
-
 def activity_label(tool: str, arguments: Dict[str, Any]) -> str:
     verb, key = _ACTIVITY.get(tool, ("Running " + TOOL_LABELS.get(tool, tool), None))
     if key and arguments.get(key):
@@ -142,249 +146,6 @@ def activity_label(tool: str, arguments: Dict[str, Any]) -> str:
         value = value if len(value) <= 50 else value[:47] + "..."
         return f"{verb} {value}"
     return verb
-
-
-def queued_messages() -> List[str]:
-    """Messages queued while the request runs (set by interactive mode)."""
-    return []
-
-
-def input_hint() -> str:
-    """The mode hint (plan, accept edits...) under the input box (set by interactive mode)."""
-    return ""
-
-
-# Queued messages listed above the input box; the rest are counted
-QUEUED_SHOWN = 3
-
-
-def _one_line(text: str, width: int) -> str:
-    text = " ".join(text.split())
-    return text if len(text) <= width else text[: max(1, width - 1)] + "…"
-
-
-def input_box(
-    width: int,
-    typed: str,
-    queued: List[str],
-    cursor: Optional[int] = None,
-    *,
-    hint_text: Optional[str] = None,
-) -> List[Text]:
-    """
-    The input box drawn under the working line while a request runs, so the
-    place to type stays at the bottom like the prompt: what was typed so far,
-    with the messages queued for when the request ends listed above it.
-    """
-    rule = Text("─" * max(10, width - 1), style=_s("rule"))
-    rows = [Text()]
-    for message in queued[:QUEUED_SHOWN]:
-        rows.append(Text.assemble(("  ↳ ", "dim"), (_one_line(message, width - 6), "dim italic")))
-    if len(queued) > QUEUED_SHOWN:
-        rows.append(Text(f"    +{len(queued) - QUEUED_SHOWN} more queued", style="dim"))
-    rows.append(rule)
-    prompt = ("❯ ", _s("accent", "bold"))
-    caret = ("▌", _s("accent"))
-    if typed:
-        at = len(typed) if cursor is None else max(0, min(cursor, len(typed)))
-        rows.append(Text.assemble(prompt, (typed[:at], ""), caret, (typed[at:], "")))
-    else:
-        rows.append(Text.assemble(prompt, caret, ("Type to queue a message", "dim italic")))
-    rows.append(rule)
-    if typed.lstrip().startswith("/btw"):
-        hint = "enter asks it now, without stopping the request"
-    elif typed.strip():
-        hint = "enter queues it for when this ends"
-    else:
-        hint = "enter queues a message · /btw <question> asks now"
-    mode = input_hint() if hint_text is None else hint_text
-    line = "  " + hint + (f"  ·  {mode}" if mode else "")
-    rows.append(Text(line, style="dim", no_wrap=True, overflow="ellipsis"))
-    return rows
-
-
-class _Working:
-    """Working indicator with elapsed time, re-rendered by rich.live."""
-
-    def __init__(
-        self,
-        label: str = "Thinking",
-        queued_messages_fn: Optional[Callable[[], List[str]]] = None,
-        input_hint_fn: Optional[Callable[[], str]] = None,
-    ) -> None:
-        self.started = time.monotonic()
-        self.label = label
-        self.chars = 0  # streamed text so far, for the output-token estimate
-        self._queued_messages_fn = queued_messages_fn
-        self._input_hint_fn = input_hint_fn
-
-    def _get_queued_messages(self) -> List[str]:
-        fn = self._queued_messages_fn if self._queued_messages_fn is not None else queued_messages
-        return list(fn())
-
-    def _get_input_hint(self) -> str:
-        fn = self._input_hint_fn if self._input_hint_fn is not None else input_hint
-        return fn()
-
-    def __rich_console__(self, console, options):
-        elapsed = time.monotonic() - self.started
-        frame = SPINNER_FRAMES[int(elapsed * 6) % len(SPINNER_FRAMES)]
-        details = [_elapsed(elapsed)]
-        if self.chars:
-            details.append(f"↓ {_short(max(1, self.chars // 4))} tokens")
-        shells = _running_shells()
-        if shells:
-            details.append(f"{shells} shell{'s' if shells != 1 else ''} running")
-        queued = self._get_queued_messages()
-        if queued:
-            details.append(f"{len(queued)} queued")
-        from joshu.tools.shell_tool import foreground_running, foreground_tail
-
-        running = foreground_running()
-        if running:
-            details.append("ctrl+b to background")
-        details.append("esc to interrupt")
-        yield Text.assemble(
-            (f"{frame} ", _s("accent", "bold")),
-            (f"{self.label}… ", _s("accent")),
-            (f"({' · '.join(details)})", "dim"),
-        )
-        if running:  # what the command prints, as it prints it
-            for line in foreground_tail():
-                yield Text(
-                    "  │ " + _one_line(line, options.max_width - 4), style="dim", no_wrap=True
-                )
-        from joshu.ui.key_listener import listening, typing_cursor, typing_now
-
-        if listening():  # interactive mode: keys typed now are read
-            yield from input_box(
-                options.max_width,
-                typing_now(),
-                queued,
-                typing_cursor(),
-                hint_text=self._get_input_hint(),
-            )
-
-
-class _Trimmed:
-    """A renderable without blank lines at its edges.
-
-    rich's Markdown starts a list or code block with an empty line, so a reply
-    printed block by block would otherwise get uneven spacing.
-    """
-
-    def __init__(self, renderable: Any) -> None:
-        self.renderable = renderable
-
-    def __rich_console__(self, console, options):
-        lines = console.render_lines(self.renderable, options, pad=False)
-
-        def blank(line) -> bool:
-            return not "".join(segment.text for segment in line).strip()
-
-        while lines and blank(lines[0]):
-            lines.pop(0)
-        while lines and blank(lines[-1]):
-            lines.pop()
-        for line in lines:
-            yield from line
-            yield Segment.line()
-
-
-class _StreamView:
-    """The reply still being written, above the working indicator."""
-
-    def __init__(self, ui: "ConsoleAgentUI", working: _Working) -> None:
-        self.ui = ui
-        self.working = working
-        self._cache_key: Optional[Tuple[int, str, bool, int]] = None
-        self._cache_lines: List[List[Segment]] = []
-
-    def __rich_console__(self, console, options):
-        with self.ui._lock:
-            thinking_text = self.ui._thinking
-            pending = self.ui._pending
-            version = self.ui._pending_version
-            first = not self.ui._reply_started
-        thinking = self.ui._thinking_tail(options.max_width, text=thinking_text)
-        if thinking is not None:
-            yield thinking
-            yield Text()
-        tail = pending.strip()
-        if tail:
-            key = (version, tail, first, options.max_width)
-            if key != self._cache_key:
-                if _has_open_code_fence(tail):
-                    block = self.ui._plain_block(tail, first=first)
-                else:
-                    block = self.ui._message_block(tail, first=first)
-                self._cache_lines = console.render_lines(block, options, pad=False)
-                self._cache_key = key
-            for line in self._cache_lines:
-                yield from line
-                yield Segment.line()
-            yield Text()
-        else:
-            self._cache_key = None
-            self._cache_lines = []
-        yield self.working
-
-
-def terminal_safe(text: str) -> str:
-    """
-    Text that lines up in the terminal. Emoji followed by the emoji variation
-    selector (U+FE0F), like "➡️" or "⚠️", are drawn two cells wide by
-    terminals but measured as one by rich, so padded lines overflow and wrap
-    (and the live area redraws in the wrong place). Without the selector they
-    are drawn in their one-cell text form.
-    """
-    return text.replace("\ufe0f", "")
-
-
-def _elapsed(seconds: float) -> str:
-    seconds = int(seconds)
-    return f"{seconds // 60}m {seconds % 60}s" if seconds >= 60 else f"{seconds}s"
-
-
-def _has_open_code_fence(text: str) -> bool:
-    """True when `text` contains an unclosed ``` or ~~~ code fence."""
-    fence: Optional[str] = None
-    for line in text.split("\n"):
-        stripped = line.strip()
-        marker = stripped[:3]
-        if marker in ("```", "~~~"):
-            if fence is None:
-                fence = marker
-            elif marker == fence and stripped.strip("`~") == "":
-                fence = None
-    return fence is not None
-
-
-def split_complete_blocks(text: str) -> "tuple[str, str]":
-    """Split streamed Markdown into finished blocks and the block still being written.
-
-    A block is finished at a blank line outside a code fence, so a printed
-    block never changes once later text arrives.
-    """
-    fence: Optional[str] = None
-    cut = 0
-    position = 0
-    lines = text.split("\n")
-    for index, line in enumerate(lines):
-        position += len(line) + 1
-        if index == len(lines) - 1:
-            break  # the last line may still be growing
-        stripped = line.strip()
-        marker = stripped[:3]
-        if marker in ("```", "~~~"):
-            if fence is None:
-                fence = marker
-            elif marker == fence and stripped.strip("`~") == "":
-                fence = None
-            continue
-        if fence is None and not stripped:
-            cut = position
-    return text[:cut], text[cut:]
 
 
 def _locked(method):
@@ -1145,15 +906,6 @@ class ConsoleAgentUI(AgentEvents):
             sys.stdout.write("\n")
             sys.stdout.flush()
             self._mid_line = False
-
-
-def _short(tokens: int) -> str:
-    """1234 -> 1.2k, 12345 -> 12k."""
-    if tokens < 1000:
-        return str(tokens)
-    if tokens < 10000:
-        return f"{tokens / 1000:.1f}k"
-    return f"{round(tokens / 1000)}k"
 
 
 def _json(output: str) -> Optional[Dict[str, Any]]:

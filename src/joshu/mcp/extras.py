@@ -10,12 +10,19 @@ MCP prompts and resources.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import shlex
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
+from joshu.mcp.discovery import (
+    discover_mcp_prompts,
+    discover_mcp_resources,
+    invoke_mcp_prompt,
+    read_mcp_resource,
+)
 from joshu.mcp.loop import run as run_on_mcp_loop
 
 logger = logging.getLogger(__name__)
@@ -42,31 +49,44 @@ def _run(coro: Any) -> Any:
     return run_on_mcp_loop(coro)
 
 
-def _transports() -> Dict[str, Any]:
+def _registry() -> Optional[Any]:
     try:
         from joshu.mcp.registry import get_mcp_registry
 
-        return get_mcp_registry().get_connected_transports()
+        return get_mcp_registry()
+    except Exception:
+        return None
+
+
+def _transports() -> Dict[str, Any]:
+    registry = _registry()
+    if registry is None:
+        return {}
+    try:
+        return registry.get_connected_transports()
     except Exception:
         return {}
 
 
 def list_prompts() -> List[PromptInfo]:
     """Prompts offered by the connected MCP servers."""
-    found: List[PromptInfo] = []
-    for server, transport in _transports().items():
-        try:
-            prompts = _run(transport.list_prompts())
-        except Exception as e:
-            logger.debug(f"Listing prompts of {server} failed: {e}")
-            continue
-        for prompt in prompts or []:
-            found.append(
-                PromptInfo(
-                    server, prompt.name, prompt.description or "", list(prompt.arguments or [])
-                )
-            )
-    return found
+    registry = _registry()
+    if registry is None:
+        return []
+    try:
+        prompts = _run(discover_mcp_prompts(registry=registry, connect_if_needed=False))
+    except Exception as e:
+        logger.debug(f"Listing MCP prompts failed: {e}")
+        return []
+    return [
+        PromptInfo(
+            prompt.server_name or "",
+            prompt.name,
+            prompt.description or "",
+            list(prompt.arguments or []),
+        )
+        for prompt in prompts or []
+    ]
 
 
 def find_prompt(command: str) -> Optional[PromptInfo]:
@@ -108,10 +128,18 @@ def get_prompt_text(prompt: PromptInfo, arguments: Dict[str, str]) -> str:
     ]
     if missing:
         raise ValueError(f"/{prompt.command} needs: {', '.join(missing)}")
-    transport = _transports().get(prompt.server)
-    if transport is None:
+    registry = _registry()
+    if registry is None or prompt.server not in _transports():
         raise ValueError(f"MCP server '{prompt.server}' is not connected")
-    text = _run(transport.get_prompt(prompt.name, arguments))
+    text = _run(
+        invoke_mcp_prompt(
+            prompt.name,
+            arguments,
+            registry=registry,
+            server_name=prompt.server,
+            raise_on_error=True,
+        )
+    )
     if not text:
         raise ValueError(f"/{prompt.command} returned no text")
     return text
@@ -119,15 +147,15 @@ def get_prompt_text(prompt: PromptInfo, arguments: Dict[str, str]) -> str:
 
 def list_resources() -> List[Tuple[str, Any]]:
     """(server, resource definition) for every resource the connected servers list."""
-    found = []
-    for server, transport in _transports().items():
-        try:
-            resources = _run(transport.list_resources())
-        except Exception as e:
-            logger.debug(f"Listing resources of {server} failed: {e}")
-            continue
-        found.extend((server, resource) for resource in resources or [])
-    return found
+    registry = _registry()
+    if registry is None:
+        return []
+    try:
+        resources = _run(discover_mcp_resources(registry=registry, connect_if_needed=False))
+    except Exception as e:
+        logger.debug(f"Listing MCP resources failed: {e}")
+        return []
+    return [(resource.server_name or "", resource) for resource in resources or []]
 
 
 def expand_resource_refs(text: str) -> Tuple[str, List[str]]:
@@ -136,24 +164,47 @@ def expand_resource_refs(text: str) -> Tuple[str, List[str]]:
     replaced by `[resource: server:uri]`, plus the attachments to add.
     References to unknown servers are left as they are.
     """
+    registry = _registry()
     transports = _transports()
-    if not transports or "@" not in text:
+    if registry is None or not transports or "@" not in text:
         return text, []
+
+    targets = [
+        (match.group(1), match.group(2).rstrip(".,;:!?)"))
+        for match in _RESOURCE_REF.finditer(text)
+        if match.group(1) in transports
+    ]
+    if not targets:
+        return text, []
+
+    async def _read_all() -> List[Any]:
+        return await asyncio.gather(
+            *(
+                read_mcp_resource(
+                    uri,
+                    registry=registry,
+                    server_name=server,
+                    raise_on_error=True,
+                )
+                for server, uri in targets
+            ),
+            return_exceptions=True,
+        )
+
+    results = iter(_run(_read_all()))
     attachments: List[str] = []
 
     def replace(match: "re.Match[str]") -> str:
         server, raw = match.group(1), match.group(2)
         uri = raw.rstrip(".,;:!?)")
         trailing = raw[len(uri) :]  # punctuation after the reference stays in the text
-        transport = transports.get(server)
-        if transport is None:
+        if server not in transports:
             return match.group(0)
-        try:
-            content = _run(transport.read_resource(uri))
-        except Exception as e:
-            attachments.append(f"[Resource {server}:{uri} could not be read: {e}]")
+        outcome = next(results)
+        if isinstance(outcome, BaseException):
+            attachments.append(f"[Resource {server}:{uri} could not be read: {outcome}]")
             return f"[resource: {server}:{uri}]{trailing}"
-        body = content if isinstance(content, str) else str(content)
+        body = outcome if isinstance(outcome, str) else str(outcome)
         if len(body) > MAX_RESOURCE_CHARS:
             body = body[:MAX_RESOURCE_CHARS] + "\n[... truncated]"
         attachments.append(f"[Resource {server}:{uri}]\n{body}")

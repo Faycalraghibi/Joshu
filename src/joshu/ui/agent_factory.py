@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from rich.console import Console
 
@@ -48,6 +48,8 @@ def create_console_agent(
     quiet: bool = False,
     agent_options: Optional[Dict[str, Any]] = None,
     wait_for_mcp: bool = True,
+    queued_messages_fn: Optional[Callable[[], List[str]]] = None,
+    input_hint_fn: Optional[Callable[[], str]] = None,
 ) -> tuple[Agent, ConsoleAgentUI]:
     """
     Build an agent wired to the terminal.
@@ -70,7 +72,12 @@ def create_console_agent(
 
     config_getter = _resolve_agent_ui_attr("get_config_manager", get_config_manager)
     config = config_getter()
-    ui = agent_ui_module.ConsoleAgentUI(console, quiet=quiet)
+    ui = agent_ui_module.ConsoleAgentUI(
+        console,
+        quiet=quiet,
+        queued_messages_fn=queued_messages_fn,
+        input_hint_fn=input_hint_fn,
+    )
     ui.can_ask_user = interactive and not quiet
 
     # Validate provider/model/API key before starting MCP servers so bad config

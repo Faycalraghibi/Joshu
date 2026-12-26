@@ -50,14 +50,16 @@ def test_add_dir_extends_file_tools(mode, screen, tmp_path):
     other.mkdir()
     (other / "notes.txt").write_text("hi", encoding="utf-8")
     filesystem_tools.set_workspace_root(workspace)
-    mode.agent = MagicMock(_pending_notes=[])
+    notes = []
+    mode.agent = MagicMock()
+    mode.agent.add_note.side_effect = notes.append
     mode._ensure_agent = MagicMock(return_value=True)
     try:
         with pytest.raises(ValueError):
             filesystem_tools.resolve_path(str(other / "notes.txt"))
         run(mode, f"/add-dir {other}")
         assert filesystem_tools.resolve_path(str(other / "notes.txt")) == other / "notes.txt"
-        assert str(other) in mode.agent._pending_notes[0]
+        assert str(other) in notes[0]
         with pytest.raises(ValueError):
             filesystem_tools.resolve_path(str(tmp_path / "elsewhere.txt"))
     finally:

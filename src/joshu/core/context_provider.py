@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from joshu.core.fs_atomic import atomic_write_json
 from joshu.core.paths import joshu_home
 
 # Import project-level system prompt loader
@@ -176,9 +177,7 @@ class ContextProvider:
         """Save all sessions to the sessions file."""
         sessions_file = self._get_sessions_file()
         try:
-            sessions_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(sessions_file, "w", encoding="utf-8") as f:
-                json.dump(sessions, f, indent=2)
+            atomic_write_json(sessions_file, sessions, indent=2)
         except Exception as e:
             logger.warning(f"Could not save sessions: {e}")
 

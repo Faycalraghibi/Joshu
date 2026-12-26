@@ -166,141 +166,140 @@ output = scheduler.truncate_output(
 
 ## Hook System
 
-### HookRegistry
+### HookDispatcher
 
-Register lifecycle hooks:
+Register Python, shell command, script, HTTP, or prompt hooks through `joshu.hooks`:
 
 ```python
-from joshu.core.hooks import (
-    HookRegistry,
-    HookPhase,
-    HookContext,
-    get_hook_registry,
+from joshu.hooks import (
+    HookDispatcher,
+    HookEvent,
+    HookPayload,
+    HookResponse,
+    HookResult,
+    configure_hooks_from_settings,
+    get_hook_dispatcher,
 )
 
-registry = get_hook_registry()
+dispatcher = get_hook_dispatcher()
 
-# Register with decorator
-@registry.hook(HookPhase.BEFORE_MODEL, priority=10)
-def log_request(ctx: HookContext) -> HookContext:
-    print(f"Request: {ctx.data}")
-    return ctx
+# Register a Python hook
+def log_tool_call(payload: HookPayload) -> HookResponse:
+    print(f"Tool: {payload.data.get('tool_name')}")
+    return HookResponse(action="allow")
 
-# Or register directly
-registry.register(
-    name="validate_input",
-    phase=HookPhase.BEFORE_MODEL,
-    handler=validate_handler,
-    priority=5,
+dispatcher.register_python_hook(HookEvent.BEFORE_TOOL, log_tool_call)
+
+# Register a shell command hook
+dispatcher.register_command_hook(
+    event=HookEvent.BEFORE_TOOL,
+    command="python .joshu/hooks/audit.py",
+    timeout=15,
 )
 ```
 
-### HookPhase
+### HookEvent
 
-Available lifecycle phases:
+Available lifecycle events (defined in `joshu.hooks.events`):
 
 ```python
-class HookPhase(Enum):
-    BEFORE_MODEL = "before_model"
-    AFTER_MODEL = "after_model"
-    BEFORE_TOOL_SELECTION = "before_tool_selection"
-    AFTER_TOOL_SELECTION = "after_tool_selection"
-    BEFORE_TOOL_EXECUTION = "before_tool_execution"
-    AFTER_TOOL_EXECUTION = "after_tool_execution"
+class HookEvent(str, Enum):
+    SESSION_START = "session_start"
+    SESSION_END = "session_end"
     BEFORE_AGENT = "before_agent"
     AFTER_AGENT = "after_agent"
-    ON_ERROR = "on_error"
-    ON_STREAM_CHUNK = "on_stream_chunk"
+    BEFORE_TOOL = "before_tool"
+    AFTER_TOOL = "after_tool"
+    AFTER_TOOL_FAILURE = "after_tool_failure"
+    PERMISSION_REQUEST = "permission_request"
+    PRE_COMPRESS = "pre_compress"
+    NOTIFICATION = "notification"
+    STOP = "stop"
+    SUBAGENT_STOP = "subagent_stop"
 ```
 
-### HookContext
+### HookPayload and HookResponse
 
-Context passed to hooks:
+Payloads and responses exchanged with hooks:
 
 ```python
 @dataclass
-class HookContext:
-    phase: HookPhase
-    data: Any                  # Phase-specific data
-    session_id: Optional[str]
-    turn_number: int
-    metadata: Dict[str, Any]
-    should_continue: bool      # Set False to abort
-    modified_data: Optional[Any]
+class HookPayload:
+    event: HookEvent
+    session_id: str
+    data: Dict[str, Any]
+    timestamp: str
 
-    def modify(self, new_data: Any) -> None:
-        """Set modified data."""
-        self.modified_data = new_data
-
-    def abort(self, reason: str = "") -> None:
-        """Abort processing."""
-        self.should_continue = False
+@dataclass
+class HookResponse:
+    action: Literal["allow", "block", "modify"] = "allow"
+    modified_data: Optional[Dict[str, Any]] = None
+    message: Optional[str] = None
+    additional_context: Optional[str] = None
+    permission: Optional[str] = None      # "allow" or "ask" for before_tool
+    updated_input: Optional[Dict[str, Any]] = None
 ```
 
-### Firing Hooks
+### Dispatching Hooks
 
 ```python
-# Fire hooks for a phase
-context = registry.fire(
-    phase=HookPhase.BEFORE_MODEL,
-    data=request_data,
+payload = HookPayload(
+    event=HookEvent.BEFORE_TOOL,
     session_id=session.session_id,
-    turn_number=5,
+    data={"tool_name": "read_file", "arguments": {"path": "README.md"}},
 )
 
-# Check if aborted
-if not context.should_continue:
-    return context.metadata.get("abort_reason")
+result: HookResult = dispatcher.dispatch(HookEvent.BEFORE_TOOL, payload)
 
-# Use potentially modified data
-data = context.get_effective_data()
+if result.should_block:
+    reason = result.response.message if result.response else result.error
+    print(f"Blocked: {reason}")
+elif result.modified_data:
+    data = result.modified_data
 ```
+
+See [Hooks System](hooks.md) for YAML configuration, HTTP hooks, prompt hooks, and Claude Code compatibility.
 
 ## Credential Storage
 
-### Memory Storage
+`joshu.core.credentials` manages API keys saved by `/login` in `~/.joshu/.env` (`KEY=value` lines, written with `0o600` owner-only permissions where supported). Saved keys are loaded after the process environment and project `.env` (which win) and recorded so they are not passed on to child shell commands.
 
-For testing:
+### Saving, Reading, and Removing API Keys
 
 ```python
 from joshu.core.credentials import (
-    MemoryCredentialStorage,
-    OAuthCredentials,
-    StoredCredential,
-    CredentialType,
+    credentials_path,
+    load_environment,
+    load_saved_keys,
+    remove_key,
+    save_key,
+    saved_key,
 )
 
-storage = MemoryCredentialStorage()
+# Inspect where saved credentials live (~/.joshu/.env)
+env_file = credentials_path()
 
-# Store API key
-creds = OAuthCredentials.from_api_key("sk-...")
-stored = StoredCredential(
-    credential_type=CredentialType.API_KEY,
-    credentials=creds,
-    service_name="openai",
-)
-storage.save(stored)
+# Save a key and set it in os.environ for the current process
+save_key("OPENAI_API_KEY", "sk-...")
 
-# Load
-loaded = storage.load("openai")
+# Read a saved key back from ~/.joshu/.env (None if absent)
+key = saved_key("OPENAI_API_KEY")
+
+# Forget a saved key (and unset it from os.environ if it came from the file)
+removed = remove_key("OPENAI_API_KEY")
 ```
 
-### Hybrid Storage
-
-Tries keychain first, falls back to file:
+### Loading Environment at Startup
 
 ```python
-from joshu.core.credentials import (
-    HybridCredentialStorage,
-    HybridStorageConfig,
-)
+from joshu.core.credentials import load_environment, load_saved_keys
 
-config = HybridStorageConfig(
-    prefer_keychain=True,
-    file_path="~/.joshu/credentials.json",
-    encrypt_file=True,
-)
-storage = HybridCredentialStorage(config)
+# Load project .env (walking up from cwd) and ~/.joshu/.env,
+# tracking loaded secret variables so child commands do not inherit them
+load_environment()
+
+# Or load only ~/.joshu/.env without overriding existing environment variables
+load_saved_keys()
 ```
 
 ## Best Practices
@@ -314,4 +313,5 @@ storage = HybridCredentialStorage(config)
 ## See Also
 
 - [Agent Tools](agent.md#tools) - Tool registration and execution
+- [Hooks System](hooks.md) - Configuring shell, HTTP, and prompt hooks
 - [Configuration](configuration.md) - System settings

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, TypeVar
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple, TypeVar
 
 from joshu.mcp.exceptions import MCPToolExecutionError
 from joshu.mcp.loop import run as run_on_mcp_loop
@@ -186,6 +186,9 @@ async def _ensure_connected_transport(
         except Exception as e:
             logger.error(f"Failed to connect to {server_config.name}: {e}")
             return None
+
+    if not connect_if_needed and not registry.is_connected(server_config.name):
+        return None
 
     return registry.get_transport(server_config.name)
 
@@ -365,29 +368,66 @@ async def _discover_items(
     cache: Dict[str, str],
     cache_key: Callable[[T], str],
 ) -> List[T]:
-    """Concurrently discover resources or prompts across all enabled servers."""
+    """Concurrently discover resources or prompts across enabled/connected servers."""
     if registry is None:
         registry = get_mcp_registry()
 
-    async def _discover_one(server_config: MCPServerConfig) -> List[T]:
-        transport = await _ensure_connected_transport(server_config, registry, connect_if_needed)
+    targets: List[Tuple[str, Optional[MCPServerConfig], Optional[Any]]] = []
+    seen: Set[str] = set()
+    for server_config in registry.list_servers():
+        if not server_config.enabled:
+            continue
+        targets.append((server_config.name, server_config, None))
+        seen.add(server_config.name)
+
+    if not connect_if_needed:
+        connected = registry.get_connected_transports()
+        if isinstance(connected, dict):
+            for name, transport in connected.items():
+                if name not in seen:
+                    targets.append((name, None, transport))
+                    seen.add(name)
+
+    if not targets:
+        return []
+
+    async def _discover_one(
+        name: str,
+        server_config: Optional[MCPServerConfig],
+        direct_transport: Optional[Any],
+    ) -> List[T]:
+        if direct_transport is not None:
+            transport = direct_transport
+        elif server_config is not None:
+            transport = await _ensure_connected_transport(
+                server_config, registry, connect_if_needed
+            )
+        else:
+            transport = None
         if not transport:
             return []
 
         try:
-            items = await fetch(transport)
+            items = list((await fetch(transport)) or [])
             for item in items:
                 server_name = getattr(item, "server_name", None)
-                if server_name:
-                    cache[cache_key(item)] = server_name
-            logger.info(f"Discovered {len(items)} {kind} from {server_config.name}")
+                if not server_name:
+                    try:
+                        setattr(item, "server_name", name)
+                    except Exception:
+                        pass
+                    server_name = name
+                cache[cache_key(item)] = server_name
+            logger.info(f"Discovered {len(items)} {kind} from {name}")
             return items
         except Exception as e:
-            logger.error(f"Failed to discover {kind} from {server_config.name}: {e}")
+            logger.error(f"Failed to discover {kind} from {name}: {e}")
             return []
 
-    enabled = [s for s in registry.list_servers() if s.enabled]
-    batches = await asyncio.gather(*(_discover_one(s) for s in enabled), return_exceptions=True)
+    batches = await asyncio.gather(
+        *(_discover_one(name, sc, tr) for name, sc, tr in targets),
+        return_exceptions=True,
+    )
     discovered: List[T] = []
     for batch in batches:
         if isinstance(batch, list):
@@ -446,6 +486,9 @@ async def discover_mcp_prompts(
 async def read_mcp_resource(
     uri: str,
     registry: Optional[MCPServerRegistry] = None,
+    *,
+    server_name: Optional[str] = None,
+    raise_on_error: bool = False,
 ) -> Optional[Any]:
     """
     Read a resource by URI from the appropriate MCP server.
@@ -453,12 +496,28 @@ async def read_mcp_resource(
     Args:
         uri: Resource URI to read.
         registry: MCP server registry (uses global if None).
+        server_name: Optional explicit server name (skips cache/discovery lookup).
+        raise_on_error: Re-raise transport read errors instead of returning None.
 
     Returns:
         Resource content or None if not found.
     """
     if registry is None:
         registry = get_mcp_registry()
+
+    if server_name is not None:
+        transport = registry.get_transport(server_name)
+        if not transport or not getattr(transport, "is_connected", True):
+            return None
+        try:
+            content = await transport.read_resource(uri)
+            _resource_server_cache[uri] = server_name
+            return content
+        except Exception as e:
+            logger.error(f"Failed to read resource {uri} from {server_name}: {e}")
+            if raise_on_error:
+                raise
+            return None
 
     cached_server = _resource_server_cache.get(uri)
     if cached_server:
@@ -489,6 +548,9 @@ async def invoke_mcp_prompt(
     name: str,
     arguments: Optional[Dict[str, Any]] = None,
     registry: Optional[MCPServerRegistry] = None,
+    *,
+    server_name: Optional[str] = None,
+    raise_on_error: bool = False,
 ) -> Optional[str]:
     """
     Invoke a prompt from an MCP server.
@@ -497,12 +559,28 @@ async def invoke_mcp_prompt(
         name: Prompt name.
         arguments: Prompt arguments.
         registry: MCP server registry (uses global if None).
+        server_name: Optional explicit server name (skips cache/discovery lookup).
+        raise_on_error: Re-raise transport invocation errors instead of returning None.
 
     Returns:
         Prompt content or None if not found.
     """
     if registry is None:
         registry = get_mcp_registry()
+
+    if server_name is not None:
+        transport = registry.get_transport(server_name)
+        if not transport or not getattr(transport, "is_connected", True):
+            return None
+        try:
+            content = await transport.get_prompt(name, arguments)
+            _prompt_server_cache[name] = server_name
+            return content
+        except Exception as e:
+            logger.error(f"Failed to invoke prompt {name} on {server_name}: {e}")
+            if raise_on_error:
+                raise
+            return None
 
     cached_server = _prompt_server_cache.get(name)
     if cached_server:

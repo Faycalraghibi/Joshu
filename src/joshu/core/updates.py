@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from joshu.core.fs_atomic import atomic_write_json
 from joshu.core.paths import joshu_home
 
 logger = logging.getLogger(__name__)
@@ -108,8 +109,7 @@ def check_for_update(force: bool = False) -> Optional[str]:
         latest = latest_release()
         cache = {"checked_at": time.time(), "latest": latest or cache.get("latest")}
         try:
-            cache_path().parent.mkdir(parents=True, exist_ok=True)
-            cache_path().write_text(json.dumps(cache), encoding="utf-8")
+            atomic_write_json(cache_path(), cache)
         except OSError:
             pass
     latest = cache.get("latest")

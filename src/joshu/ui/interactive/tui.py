@@ -20,9 +20,9 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple, TypeVar
 
-from prompt_toolkit.application import Application, run_in_terminal
+from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import ThreadedCompleter
 from prompt_toolkit.enums import EditingMode
@@ -130,6 +130,8 @@ class _HistoryLoadedSentinel:
 _HISTORY_LOADED = _HistoryLoadedSentinel()
 
 
+_T = TypeVar("_T")
+
 # Active TUI instance (used by sub-UIs that need to pause the alternate screen)
 _active_tui: Optional["ResponsiveTUI"] = None
 
@@ -137,6 +139,14 @@ _active_tui: Optional["ResponsiveTUI"] = None
 def active_tui() -> Optional["ResponsiveTUI"]:
     """Return the running ResponsiveTUI, if one is active."""
     return _active_tui
+
+
+def run_in_terminal_if_tui(fn: Callable[[], _T]) -> _T:
+    """Run a blocking terminal callable inside ResponsiveTUI's in_terminal() when active."""
+    tui = active_tui()
+    if tui is not None:
+        return tui.run_in_terminal(fn)
+    return fn()
 
 
 def should_use_responsive_tui(prompt_is_default: bool = True) -> bool:
@@ -190,10 +200,13 @@ def _interrupt_thread(thread: Optional[threading.Thread]) -> None:
     """Raise KeyboardInterrupt asynchronously in a worker thread (best effort)."""
     if thread is None or not thread.is_alive() or thread.ident is None:
         return
+    tid = thread.ident
     try:
-        ctypes.pythonapi.PyThreadState_SetAsyncExc(
-            ctypes.c_ulong(thread.ident), ctypes.py_object(KeyboardInterrupt)
+        res = ctypes.pythonapi.PyThreadState_SetAsyncExc(
+            ctypes.c_ulong(tid), ctypes.py_object(KeyboardInterrupt)
         )
+        if res > 1:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(tid), None)
     except Exception:
         pass
 
@@ -776,7 +789,6 @@ class ResponsiveTUI:
         def _(event):
             open_editor_action(
                 self.input_buffer,
-                in_terminal_runner=run_in_terminal,
                 editor_fn=_kb.open_in_editor,
             )
 
@@ -946,7 +958,9 @@ class ResponsiveTUI:
         display.console = tui_console
         self.mode._show_message = show_message
         agent_ui = getattr(self.mode, "agent_ui", None)
+        original_agent_console = None
         if agent_ui is not None and hasattr(agent_ui, "set_external_live"):
+            original_agent_console = getattr(agent_ui, "console", None)
             agent_ui.console = tui_console
             agent_ui.set_external_live(self.invalidate)
         self.mode._start_background_work()
@@ -958,6 +972,10 @@ class ResponsiveTUI:
             cur_ui = getattr(self.mode, "agent_ui", None)
             if cur_ui is not None and hasattr(cur_ui, "set_external_live"):
                 cur_ui.set_external_live(None)
+                if cur_ui is agent_ui and original_agent_console is not None:
+                    cur_ui.console = original_agent_console
+                elif getattr(cur_ui, "console", None) is tui_console:
+                    cur_ui.console = original_console
             display.console = original_console
             self.mode._show_message = original_show
             self._app = None
