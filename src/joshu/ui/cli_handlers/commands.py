@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import TYPE_CHECKING, Optional
+from typing import Any, Optional
 
 import typer
 from rich.console import Console
 
 from joshu.ui.presenters import coerce_config_value
-
-if TYPE_CHECKING:
-    from joshu.core.context_provider import ContextProvider
 
 console = Console()
 
@@ -103,8 +100,9 @@ def handle_config(
     console.print("Use --help for more information.")
 
 
-def handle_history(limit: int, context_provider: Optional[ContextProvider] = None) -> None:
+def handle_history(limit: int, context_provider: Any = None) -> None:
     """Show your most recent requests to the agent in this directory."""
+    del context_provider
     from pathlib import Path
 
     from joshu.core.sessions import recent_prompts

@@ -653,11 +653,6 @@ def history(
     limit: int = typer.Option(10, "--limit", "-n", help="Number of history entries to show."),
 ) -> None:
     """Show command execution history."""
-    global context_provider
-    if context_provider is None:
-        from joshu.core.context_provider import ContextProvider
-
-        context_provider = ContextProvider()
     _get_handler("handle_history")(limit, context_provider)
 
 

@@ -67,8 +67,9 @@ def test_interactive_mode_multi_turn_does_not_freeze_on_slow_semantic_memory(tmp
     slow = _SlowSemanticMemory(delay=2.0)
     provider.semantic_memory = slow
 
-    with patch("joshu.ui.interactive.interactive_mode.ContextProvider", return_value=provider):
-        im = InteractiveMode("test-model", sandbox=False, verbose=False)
+    im = InteractiveMode("test-model", sandbox=False, verbose=False)
+    # Explicitly activate legacy ContextProvider to verify slow semantic memory never stalls turns
+    im.context_provider = provider
 
     turn_finished_at: list[float] = []
     prompt_entered_at: list[float] = []
