@@ -414,10 +414,10 @@ class ConfigManager:
         return ok
 
     def is_set(self, key: str) -> bool:
-        """Whether a settings file (or set()) gives `key` a value, rather than the default."""
+        """Whether a user, project, or managed settings layer (or set()) sets `key`."""
         if not self.layered:
             return getattr(self.config, key, None) != DEFAULT_CONFIG.get(key)
-        sources = [*self._layer_data, self._user_data, self._project_data, self._managed_data]
+        sources = (self._user_data, self._project_data, self._managed_data)
         return any(key in data for data in sources)
 
     def locked_keys(self) -> List[str]:

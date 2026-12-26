@@ -213,15 +213,6 @@ class Rewind:
 class AgentConversationMixin(_AgentMixinBase):
     """Conversation state, compaction, verification, system prompt assembly, and trace/cost tracking."""
 
-    if TYPE_CHECKING:
-        messages: List[Dict[str, Any]]
-        checkpoints: CheckpointStore
-        _pending_notes: List[str]
-        _request_count: int
-        _session_started: bool
-        _asked_self_check: bool
-        _repo_map_text: Optional[str]
-
     def set_mode(self, mode: PermissionMode) -> None:
         """Switch permission mode; the system prompt is updated to match."""
         self.permissions.mode = mode

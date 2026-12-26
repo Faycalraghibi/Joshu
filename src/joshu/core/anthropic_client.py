@@ -33,7 +33,6 @@ from joshu.core.http_transport import MAX_RETRY_AFTER as MAX_RETRY_AFTER
 from joshu.core.http_transport import (
     build_httpx_client,
     describe_error,
-    http_error,
     ignore_text,
     retry_delay,
     send_with_retries,
@@ -264,14 +263,6 @@ class AnthropicChatClient:
             max_retries=self.max_retries,
             timeout=timeout,
             sleep_fn=_sleep,
-        )
-
-    def _http_error(self, response: httpx.Response) -> LLMError:
-        return http_error(
-            response,
-            model=self.model,
-            base_url=self.base_url,
-            unavailable_status=UNAVAILABLE_STATUS,
         )
 
     # ------------------------------------------------------------- streaming

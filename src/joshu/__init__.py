@@ -7,8 +7,9 @@ import os
 if os.name == "nt":
     os.environ.setdefault("FOR_DISABLE_CONSOLE_CTRL_HANDLER", "1")
 
+from joshu._version import __version__
+
 __all__ = ["__version__", "Session", "Result", "run"]
-__version__ = "0.4.0"
 
 
 def __getattr__(name):
